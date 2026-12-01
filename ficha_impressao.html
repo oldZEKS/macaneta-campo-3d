@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8" />
+  <title>Ficha de Campo A4 · Macaneta 2026</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%23D9381E'/></svg>" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #141413;
+      margin: 0;
+      padding: 20px;
+      font-size: 11px;
+      line-height: 1.38;
+    }
+    .no-print {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 14px;
+      border: 1px solid #DFDDD6;
+      background: #F5F4F0;
+      margin-bottom: 16px;
+    }
+    button {
+      padding: 6px 12px;
+      background: #D9381E;
+      color: #fff;
+      border: none;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    h2 { font-size: 13px; margin: 14px 0 6px; border-bottom: 1.5px solid #141413; padding-bottom: 2px; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+    th, td { border: 1px solid #999; padding: 4px 6px; text-align: left; vertical-align: top; }
+    th { background: #F0EFEA; font-weight: 600; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .box { border: 1px solid #999; padding: 8px; }
+    .page-break { page-break-before: always; }
+    @media print {
+      .no-print { display: none; }
+      body { padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="no-print">
+    <span><strong>Backup Analógico (2 Folhas A4)</strong> — Rotas A &amp; B, Matriz Urbanística e Micro-Inquéritos</span>
+    <button onclick="window.print()">Imprimir / Guardar PDF</button>
+  </div>
+
+  <h1>LEVANTAMENTO URBANÍSTICO &amp; COMUNITÁRIO — MACANETA (TCC 2026)</h1>
+  <div>Tema: <em>Hotéis Dispersos (Albergo Diffuso) &amp; Turismo de Base Comunitária</em> · Equipa: 2 Investigadores (Rota A + Rota B)</div>
+
+  <h2>1. Plano de Rotas Optimizadas (Saída 08:00 · Almoço/Fusão 12:15 no Campo de Futebol)</h2>
+  <div id="routes-container" class="grid-2">A carregar rotas…</div>
+
+  <h2>2. Matriz Rápida de Parâmetros Urbanísticos (Registo de Backup por Quarteirão / Edifício)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:10%">ID / Local</th>
+        <th style="width:14%">Uso &amp; Pisos</th>
+        <th style="width:18%">Paredes &amp; Cobertura</th>
+        <th style="width:16%">Implantação / Afast.</th>
+        <th style="width:20%">Vedação &amp; Exclusão (Muro/DUAT/Preço)</th>
+        <th style="width:22%">Titularidade / Infra / Potencial AD</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td style="height:28px"></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td style="height:28px"></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td style="height:28px"></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td style="height:28px"></td><td></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td style="height:28px"></td><td></td><td></td><td></td><td></td><td></td></tr>
+    </tbody>
+  </table>
+
+  <div class="page-break"></div>
+  <h2>3. Micro-Inquéritos aos Cidadãos (4 Perfis · Registo Rápido de 3 Minutos)</h2>
+  <div class="grid-2">
+    <div class="box">
+      <strong>A. RESIDENTE / FAMÍLIA (QUINTAL LWANHE)</strong><br />
+      1. Tempo em Macaneta: [ ] &lt;5a [ ] 5–15a [ ] &gt;15a<br />
+      2. Água / Saneamento: [ ] Furo/Latrina [ ] Fontanário [ ] Salinizada/Precário<br />
+      3. Perdeu acesso tradicional à praia ou rio? [ ] Sim [ ] Parcial [ ] Não<br />
+      4. <em>Teste Albergo Diffuso:</em> Se uma cooperativa apoiasse reabilitar um anexo no seu quintal com casa de banho para turistas, aceitaria? [ ] Sim [ ] Depende [ ] Não (privacidade)<br />
+      5. <em>Governação (Feixe de Direitos):</em> Quem deve poder decidir regras e trocar quem gere? [ ] Associação comunitária [ ] Conselho local [ ] Operador privado [ ] Município<br />
+      Notas / Condições: _______________________________
+    </div>
+    <div class="box">
+      <strong>B. PESCADOR ARTESANAL / MARISQUEIRA</strong><br />
+      1. Local de desembarque e redes: [ ] Rio Incomáti [ ] Praia/Arrasto<br />
+      2. Redução de espaço por vedações/lodges? [ ] Severa [ ] Moderada [ ] Não<br />
+      3. Vende pescado directamente aos hotéis/lodges? [ ] Sim [ ] Às vezes [ ] Não<br />
+      4. Interesse em passeios de barco/pesca turística comunitária? [ ] Sim [ ] Talvez [ ] Não<br />
+      Notas / Barreiras: _______________________________
+    </div>
+    <div class="box">
+      <strong>C. COMERCIANTE / TRABALHADOR DO TURISMO</strong><br />
+      1. Onde reside? [ ] Macaneta [ ] Marracuene Vila [ ] Maputo/Fora<br />
+      2. Vínculo: [ ] Conta própria [ ] Sem contrato [ ] Formal<br />
+      3. Maior entrave urbano em Macaneta: [ ] Areia/Vias [ ] Água/EDM [ ] Lixo/Saneamento<br />
+      4. Compras do negócio vêm da aldeia? [ ] Sim [ ] Parcial [ ] De fora<br />
+      Notas: ___________________________________________
+    </div>
+    <div class="box">
+      <strong>D. VISITANTE / GERENTE DE LODGE</strong><br />
+      1. Origem principal: [ ] Maputo (FDS) [ ] África do Sul [ ] Internacional<br />
+      2. Caminharia 200–400m na aldeia até à recepção/praia? [ ] Sim [ ] Só 4x4 [ ] Inseguro<br />
+      3. Abertura para circuito integrado (pesca/artesanato/gastronomia local)? [ ] Alta [ ] Média [ ] Recinto fechado<br />
+      4. Nº quartos / trabalhadores locais: ____ / ____<br />
+      Notas: ___________________________________________
+    </div>
+  </div>
+
+  <h2>4. Pontos de Observação Urbana (Vias, Larguras, Conflitos de Servidão e Erosão)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:16%">Local / Paragem</th>
+        <th style="width:16%">Categoria</th>
+        <th style="width:12%">Largura (m)</th>
+        <th style="width:14%">Pavimento &amp; Sombra</th>
+        <th style="width:42%">Observação (Bloqueio, Erosão Duna/Rio, Água, Lixo)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td style="height:30px"></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td style="height:30px"></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td style="height:30px"></td><td></td><td></td><td></td><td></td></tr>
+      <tr><td style="height:30px"></td><td></td><td></td><td></td><td></td></tr>
+    </tbody>
+  </table>
+
+  <script>
+    fetch('./data/routes.json').then(r => r.json()).then(routes => {
+      const container = document.getElementById('routes-container');
+      container.innerHTML = ['A', 'B'].map(k => {
+        const rt = routes[k];
+        return `<div class="box">
+          <strong>${rt.name}</strong> (${(rt.totalDistM/1000).toFixed(2)} km · ~${Math.round(rt.estTotalMin/60)}h${rt.estTotalMin%60}m)<br/>
+          <ol style="margin:6px 0 0;padding-left:16px;">
+            ${rt.stops.map(s => `<li><strong>${s.id} (${s.time})</strong> ${s.title} — <em>${s.survey}</em></li>`).join('')}
+          </ol>
+        </div>`;
+      }).join('');
+    }).catch(() => {
+      document.getElementById('routes-container').textContent = 'Abra esta página através do servidor local (ABRIR_MAPA_3D.bat) para preencher as rotas automaticamente.';
+    });
+  </script>
+</body>
+</html>

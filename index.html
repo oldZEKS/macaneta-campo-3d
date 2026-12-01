@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Macaneta — Levantamento Urbanístico 3D</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%23111111'/><rect x='10' y='2' width='4' height='4' fill='%23D9381E'/></svg>" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./lib/three.module.js",
+        "three/addons/controls/OrbitControls.js": "./lib/OrbitControls.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Faixa superior única (44px, plana, sem caixas nem pills) -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <h1 class="brand">
+        <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
+          <rect x="0" y="0" width="12" height="12" fill="currentColor" />
+          <rect x="7" y="1" width="4" height="4" fill="#D9381E" />
+        </svg>
+        <span>Macaneta</span>
+      </h1>
+      <span class="top-stat num" id="top-progress" title="Edifícios levantados">0 / 997</span>
+      <span class="top-sep" aria-hidden="true"></span>
+      <nav class="team-nav" aria-label="Equipa">
+        <button type="button" class="text-tab is-active" data-team="ALL">Todos</button>
+        <button type="button" class="text-tab" data-team="A">Equipa A</button>
+        <button type="button" class="text-tab" data-team="B">Equipa B</button>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <button type="button" class="text-tab" data-drawer="routes">Rotas</button>
+      <button type="button" class="text-tab" data-drawer="surveys">Inquéritos</button>
+      <button type="button" class="text-tab" data-drawer="metrics">Resumo</button>
+      <button type="button" class="text-tab" popovertarget="layers-popover" aria-haspopup="true">Camadas</button>
+      <button type="button" class="text-tab" id="btn-open-sync">Exportar</button>
+      <button type="button" class="text-tab" id="btn-theme">Escuro</button>
+    </div>
+
+    <button type="button" class="text-tab mobile-menu-btn" popovertarget="mobile-popover" aria-haspopup="true">Menu</button>
+  </header>
+
+  <!-- Popover de Camadas 3D -->
+  <div id="layers-popover" popover class="popover-panel" aria-label="Camadas da maquete 3D">
+    <div class="popover-heading">Camadas da maquete</div>
+    <label class="check-row"><input type="checkbox" data-layer="terrain" checked /> Terreno e dunas</label>
+    <label class="check-row"><input type="checkbox" data-layer="contours" checked /> Curvas de nível (1 m)</label>
+    <label class="check-row"><input type="checkbox" data-layer="roads" checked /> Rede viária</label>
+    <label class="check-row"><input type="checkbox" data-layer="walls" checked /> Muros e vedações (2 m)</label>
+    <label class="check-row"><input type="checkbox" data-layer="trees" checked /> Vegetação (1.439)</label>
+    <label class="check-row"><input type="checkbox" data-layer="water" checked /> Rio Incomáti e oceano</label>
+    <label class="check-row"><input type="checkbox" data-layer="landmarks" checked /> Nomes de equipamentos</label>
+    <label class="check-row"><input type="checkbox" data-layer="routeA" checked /> Rota Equipa A</label>
+    <label class="check-row"><input type="checkbox" data-layer="routeB" checked /> Rota Equipa B</label>
+    <label class="check-row"><input type="checkbox" data-layer="coast100" /> Faixa costeira 100 m</label>
+    <div class="rule-h"></div>
+    <a class="popover-link" href="./ficha_impressao.html" target="_blank" rel="noopener">Ficha para impressão (A4)</a>
+  </div>
+
+  <!-- Popover compacto para telemóvel -->
+  <div id="mobile-popover" popover class="popover-panel" aria-label="Navegação móvel">
+    <div class="popover-heading">Secções</div>
+    <div class="mobile-pop-links">
+      <button type="button" class="text-tab" data-drawer="routes">Rotas</button>
+      <button type="button" class="text-tab" data-drawer="surveys">Inquéritos</button>
+      <button type="button" class="text-tab" data-drawer="metrics">Resumo</button>
+      <button type="button" class="text-tab" id="btn-gps-mobile">Centrar GPS</button>
+      <button type="button" class="text-tab" popovertarget="layers-popover">Camadas 3D</button>
+      <button type="button" class="text-tab" id="btn-open-sync-mobile">Exportar / Fundir</button>
+      <button type="button" class="text-tab" id="btn-theme-mobile">Alternar tema</button>
+    </div>
+  </div>
+
+  <!-- Área principal: Maquete 3D + Painel lateral acoplado -->
+  <main class="workspace">
+    <div class="viewport-wrap">
+      <canvas id="scene-canvas" aria-label="Maquete 3D interactiva de Macaneta"></canvas>
+      <div id="labels-layer" class="labels-layer" aria-hidden="true"></div>
+
+      <div id="loading-overlay" class="loading-overlay">
+        <div class="loading-inner">
+          <div class="loading-title">A carregar maquete de Macaneta…</div>
+          <div class="loading-sub" id="loading-status">997 edifícios, terreno e rotas</div>
+        </div>
+      </div>
+
+      <div id="hover-tip" class="hover-tip" hidden></div>
+      <div id="mode-banner" class="mode-banner" hidden></div>
+    </div>
+
+    <aside id="side-drawer" class="drawer" hidden aria-label="Ficha e painel de campo">
+      <div class="drawer-head">
+        <div>
+          <h2 class="drawer-title" id="drawer-title">Edifício</h2>
+          <div class="drawer-sub num" id="drawer-sub"></div>
+        </div>
+        <button type="button" class="text-tab" id="btn-close-drawer" aria-label="Fechar painel">Fechar</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </aside>
+  </main>
+
+  <!-- Faixa inferior única (38px, plana, sem caixas flutuantes sobre o 3D) -->
+  <footer class="bottombar">
+    <div class="bottom-left" role="group" aria-label="Ferramenta activa">
+      <button type="button" class="text-tab is-active" data-mode="inspect" title="Tecla 1">Inspeccionar</button>
+      <button type="button" class="text-tab" data-mode="brush" title="Tecla 2">Pincel</button>
+      <button type="button" class="text-tab" data-mode="urbanPoint" title="Tecla 3">+ Ponto</button>
+      <button type="button" class="text-tab" data-mode="radius" title="Tecla 4">Raio 200 m</button>
+    </div>
+
+    <div class="bottom-center">
+      <label for="color-mode" class="sr-only">Coloração 3D</label>
+      <select id="color-mode" class="select-plain">
+        <option value="progress">Cor: Progresso</option>
+        <option value="use">Cor: Uso do solo</option>
+        <option value="typology">Cor: Paredes</option>
+        <option value="floors">Cor: Pisos</option>
+        <option value="exclusion">Cor: Permeabilidade</option>
+        <option value="coast100">Cor: Faixa 100 m</option>
+        <option value="albergo">Cor: Albergo Diffuso</option>
+        <option value="team">Cor: Equipa A / B</option>
+      </select>
+      <div id="legend-items" class="legend-inline"></div>
+    </div>
+
+    <div class="bottom-right">
+      <button type="button" class="text-tab" id="cam-plan">Planta</button>
+      <button type="button" class="text-tab" id="cam-iso">Isométrica</button>
+      <button type="button" class="text-tab" id="cam-persp">Perspectiva</button>
+      <button type="button" class="text-tab" id="cam-gps">GPS</button>
+    </div>
+  </footer>
+
+  <!-- Diálogo nativo (<dialog>): Exportar e Fundir Equipa A + B -->
+  <dialog id="sync-dialog" aria-labelledby="sync-title" closedby="any">
+    <div class="dialog-header">
+      <h1 id="sync-title">Exportar e sincronizar Equipa A + B</h1>
+      <form method="dialog">
+        <button class="text-tab" value="close" aria-label="Fechar janela">Fechar</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <p class="muted-note">Os dados ficam guardados no dispositivo (offline). No ponto de encontro, descarregue o JSON de cada telemóvel e funda os dois aqui.</p>
+      <div class="sync-list">
+        <button type="button" class="btn-primary-flat" id="btn-exp-json">Descarregar backup JSON</button>
+        <button type="button" class="action-line" id="btn-exp-geojson">Exportar GeoJSON para QGIS (EPSG:4326)</button>
+        <button type="button" class="action-line" id="btn-exp-csv-bldgs">Exportar CSV de edifícios</button>
+        <button type="button" class="action-line" id="btn-exp-csv-points">Exportar CSV de pontos urbanos</button>
+        <button type="button" class="action-line" id="btn-exp-csv-surveys">Exportar CSV de inquéritos</button>
+        <a class="action-line" href="./ficha_impressao.html" target="_blank" rel="noopener">Abrir ficha para impressão (A4)</a>
+      </div>
+      <div class="rule-h"></div>
+      <div class="field-line">
+        <label for="file-merge-json" class="field-label">Fundir JSON do outro investigador</label>
+        <input type="file" id="file-merge-json" accept=".json,application/json" />
+        <div id="merge-status" class="muted-note"></div>
+      </div>
+      <div class="rule-h"></div>
+      <div class="danger-row">
+        <button type="button" class="text-danger-btn" id="btn-reset-local">Limpar dados locais</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

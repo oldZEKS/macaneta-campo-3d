@@ -1,0 +1,6 @@
+.taste-skill/
+build_web_assets.py
+ABRIR_MAPA_3D.bat
+__pycache__/
+*.tmp
+.vercel/
