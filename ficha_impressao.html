@@ -18,13 +18,13 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 10px 14px;
+      padding: 12px 16px;
       border: 1px solid #DFDDD6;
       background: #F5F4F0;
       margin-bottom: 16px;
     }
     button {
-      padding: 6px 12px;
+      padding: 8px 12px;
       background: #D9381E;
       color: #fff;
       border: none;
@@ -32,9 +32,9 @@
       font-weight: 600;
     }
     h1 { font-size: 16px; margin: 0 0 4px; }
-    h2 { font-size: 13px; margin: 14px 0 6px; border-bottom: 1.5px solid #141413; padding-bottom: 2px; font-weight: 600; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
-    th, td { border: 1px solid #999; padding: 4px 6px; text-align: left; vertical-align: top; }
+    h2 { font-size: 13px; margin: 16px 0 8px; border-bottom: 1.5px solid #141413; padding-bottom: 4px; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+    th, td { border: 1px solid #999; padding: 4px 8px; text-align: left; vertical-align: top; }
     th { background: #F0EFEA; font-weight: 600; }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .box { border: 1px solid #999; padding: 8px; }
@@ -142,7 +142,7 @@
         const rt = routes[k];
         return `<div class="box">
           <strong>${rt.name}</strong> (${(rt.totalDistM/1000).toFixed(2)} km · ~${Math.round(rt.estTotalMin/60)}h${rt.estTotalMin%60}m)<br/>
-          <ol style="margin:6px 0 0;padding-left:16px;">
+          <ol style="margin:8px 0 0;padding-left:16px;">
             ${rt.stops.map(s => `<li><strong>${s.id} (${s.time})</strong> ${s.title} — <em>${s.survey}</em></li>`).join('')}
           </ol>
         </div>`;

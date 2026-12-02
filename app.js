@@ -1101,7 +1101,7 @@ function openUrbanPointDrawer(coords) {
     const wgs = effective ? threeToWgs84(effective.x, effective.z) : { lat: '', lon: '' };
     const coordSrc = coords ? 'Maquete' : (effective ? `GPS ±${Math.round(state.lastGps.acc)} m` : '');
     body.innerHTML = `
-      ${effective ? `<div class="muted-note num" style="padding:6px 0;border-bottom:1px solid var(--rule);">${coordSrc}: ${wgs.lat}, ${wgs.lon}</div>` : '<div class="warn-line">Toque no terreno/via na maquete 3D ou active o GPS.</div>'}
+      ${effective ? `<div class="muted-note num" style="padding:8px 0;border-bottom:1px solid var(--rule);">${coordSrc}: ${wgs.lat}, ${wgs.lon}</div>` : '<div class="warn-line">Toque no terreno/via na maquete 3D ou active o GPS.</div>'}
       <div class="field-line">
         <label class="field-label" for="up-cat">Categoria</label>
         <select id="up-cat" class="select-plain">
@@ -1145,7 +1145,7 @@ function openUrbanPointDrawer(coords) {
         <label class="field-label" for="up-notes">Observação</label>
         <textarea id="up-notes" class="textarea-line" placeholder="Ex: caminho tradicional para a praia fechado com arame farpado…"></textarea>
       </div>
-      <div style="padding:10px 0;">
+      <div style="padding:12px 0;">
         <button type="button" class="btn-primary-flat" id="btn-save-up" ${effective ? '' : 'disabled'}>Gravar ponto</button>
       </div>
       <div class="field-line">
@@ -1204,7 +1204,7 @@ function openRoutesDrawer() {
     const doneCnt = r.stops.filter((s) => state.surveyData.doneStops[s.id]).length;
 
     body.innerHTML = `
-      <div class="route-head-row" style="border-left:2px solid ${r.color};padding-left:10px;">
+      <div class="route-head-row" style="border-left:2px solid ${r.color};padding-left:12px;">
         <div>
           ${state.teamFilter === 'ALL' ? `
             <div class="route-tabs">
@@ -1331,7 +1331,7 @@ function openSurveysDrawer(activeProfile = 'residente') {
         <textarea id="srv-notes" class="textarea-line" placeholder="Resumo da fala (anonimato preservado)…"></textarea>
       </div>
 
-      <div style="padding:10px 0;">
+      <div style="padding:12px 0;">
         <button type="button" class="btn-primary-flat" id="btn-save-survey">Registar inquérito</button>
       </div>
 
