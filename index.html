@@ -31,6 +31,10 @@
         <span>Macaneta</span>
       </h1>
       <span class="top-stat num" id="top-progress" title="Edifícios mapeados">0/997</span>
+      <button type="button" class="sync-status-btn" id="btn-sync-status" data-sync="idle" aria-label="Estado da sincronização" title="Sincronização automática">
+        <span class="sync-dot" aria-hidden="true"></span>
+        <span class="sr-only" id="sync-sr">Sincronização automática</span>
+      </button>
       <span class="top-sep" aria-hidden="true"></span>
       <nav class="team-nav" aria-label="Equipa">
         <button type="button" class="text-tab is-active" data-team="ALL" title="Todas as equipas">Todos</button>
@@ -52,7 +56,7 @@
       <button type="button" class="icon-tab" popovertarget="layers-popover" aria-haspopup="true" aria-label="Camadas 3D" title="Camadas 3D">
         <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5L2 5.5 8 8.5l6-3-6-3z"/><path d="M2 8.5l6 3 6-3"/><path d="M2 11.5l6 3 6-3"/></svg>
       </button>
-      <button type="button" class="icon-tab" id="btn-open-sync" aria-label="Exportar e fundir" title="Exportar e fundir">
+      <button type="button" class="icon-tab" id="btn-open-sync" aria-label="Dados e exportação" title="Dados e exportação">
         <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2.5M5 5l3-2.5L11 5"/><path d="M2.5 11v2.5h11V11"/></svg>
       </button>
       <button type="button" class="icon-tab" id="btn-theme" aria-label="Alternar tema" title="Alternar tema">
@@ -89,7 +93,7 @@
       <button type="button" class="text-tab" data-drawer="surveys">Inquéritos</button>
       <button type="button" class="text-tab" data-drawer="metrics">Resumo</button>
       <button type="button" class="text-tab" popovertarget="layers-popover">Camadas 3D</button>
-      <button type="button" class="text-tab" id="btn-open-sync-mobile">Exportar / Fundir</button>
+      <button type="button" class="text-tab" id="btn-open-sync-mobile">Dados e exportação</button>
       <button type="button" class="text-tab" id="btn-theme-mobile">Tema claro / escuro</button>
     </div>
   </div>
@@ -173,10 +177,10 @@
     </div>
   </footer>
 
-  <!-- Diálogo nativo (<dialog>): Exportar e Fundir -->
+  <!-- Diálogo nativo (<dialog>): Dados, Sincronização e Exportação -->
   <dialog id="sync-dialog" aria-labelledby="sync-title" closedby="any">
     <div class="dialog-header">
-      <h1 id="sync-title">Exportar e fundir</h1>
+      <h1 id="sync-title">Dados e exportação</h1>
       <form method="dialog">
         <button class="icon-tab" value="close" aria-label="Fechar">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>
@@ -184,23 +188,25 @@
       </form>
     </div>
     <div class="dialog-body">
+      <div id="cloud-sync-detail" class="muted-note" style="padding:4px 0;">Sincronização automática na nuvem activa.</div>
       <div class="sync-list">
-        <button type="button" class="btn-primary-flat" id="btn-exp-json">Backup JSON</button>
+        <button type="button" class="btn-primary-flat" id="btn-force-sync">Sincronizar agora</button>
         <button type="button" class="action-line" id="btn-exp-geojson">GeoJSON (QGIS)</button>
         <button type="button" class="action-line" id="btn-exp-csv-bldgs">CSV Edifícios</button>
         <button type="button" class="action-line" id="btn-exp-csv-points">CSV Pontos urbanos</button>
         <button type="button" class="action-line" id="btn-exp-csv-surveys">CSV Inquéritos</button>
+        <button type="button" class="action-line" id="btn-exp-json">Backup JSON</button>
         <a class="action-line" href="./ficha_impressao.html" target="_blank" rel="noopener">Ficha A4</a>
       </div>
       <div class="rule-h"></div>
       <div class="field-line">
-        <label for="file-merge-json" class="field-label">Fundir JSON do outro telemóvel</label>
+        <label for="file-merge-json" class="field-label">Importar backup JSON manual (opcional)</label>
         <input type="file" id="file-merge-json" accept=".json,application/json" />
         <div id="merge-status" class="muted-note"></div>
       </div>
       <div class="rule-h"></div>
       <div class="danger-row">
-        <button type="button" class="text-danger-btn" id="btn-reset-local">Limpar dados locais</button>
+        <button type="button" class="text-danger-btn" id="btn-reset-local">Limpar cache local</button>
       </div>
     </div>
   </dialog>

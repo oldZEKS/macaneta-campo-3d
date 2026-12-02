@@ -1,4 +1,4 @@
-const CACHE_NAME = 'macaneta-3d-v4';
+const CACHE_NAME = 'macaneta-3d-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -34,6 +34,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
 
   // Cache-first para binários/libs pesados; network-first para HTML/CSS/JS
   const isHeavyAsset = url.pathname.includes('/data/') || url.pathname.includes('/lib/');

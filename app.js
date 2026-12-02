@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const STORAGE_KEY = 'macaneta_3d_campo_v1';
+const CLIENT_ID_KEY = 'macaneta_client_id_v1';
+const SYNC_SHARD_KEY = 'macaneta_own_shard_v1';
 
 // ---------------------------------------------------------------------------
 // Estado global da aplicação
@@ -18,6 +20,19 @@ const state = {
   pendingPointPos: null,   // { x, y, z, lat, lon }
   radiusCenter: null,      // { x, y, z }
   undoStack: [],
+  // Sincronização em tempo real + fila offline por dispositivo
+  clientId: '',
+  syncDirty: false,
+  syncVersion: 0,
+  syncStatus: 'idle',      // 'idle' | 'syncing' | 'synced' | 'offline' | 'error'
+  lastSyncAt: null,
+  shardCount: 0,
+  ownShard: {
+    buildings: {},
+    urbanPoints: [],
+    surveys: [],
+    doneStops: {},
+  },
   // GPS vivo (Android + iOS)
   gpsActive: false,
   gpsWatchId: null,
@@ -28,14 +43,32 @@ const state = {
   buildings: [],
   landmarks: [],
   routes: null,
-  // Dados persistidos de campo
+  // Dados persistidos de campo (visão fundida de todos os dispositivos)
   surveyData: {
     buildings: {},         // idx -> { ...campos, updatedAt, team }
     urbanPoints: [],       // [{ id, category, widthM, surface, shade, conflict, notes, x, y, z, lat, lon, team, createdAt }]
     surveys: [],           // [{ id, profile, answers, notes, x, y, z, lat, lon, team, createdAt }]
-    doneStops: {},         // stopId -> true
+    doneStops: {},         // stopId -> { done, updatedAt } | boolean
   },
 };
+
+function normalizeStopEntry(val) {
+  if (val && typeof val === 'object' && 'done' in val) {
+    return {
+      done: Boolean(val.done),
+      updatedAt: String(val.updatedAt || '1970-01-01T00:00:00.000Z'),
+    };
+  }
+  return {
+    done: Boolean(val),
+    updatedAt: '1970-01-01T00:00:00.000Z',
+  };
+}
+
+function isStopDone(stopId) {
+  const val = state.surveyData.doneStops[stopId];
+  return Boolean(val && typeof val === 'object' ? val.done : val);
+}
 
 // ---------------------------------------------------------------------------
 // Presets para Modo Pincel Rápido
@@ -249,20 +282,61 @@ function wgs84ToThree(lat, lon) {
 }
 
 // ---------------------------------------------------------------------------
-// Persistência LocalStorage
+// Persistência LocalStorage + Fila Offline + Sincronização Automática
 // ---------------------------------------------------------------------------
+function initClientIdentity() {
+  let id = localStorage.getItem(CLIENT_ID_KEY);
+  if (!id || !/^[a-zA-Z0-9_-]{4,40}$/.test(id)) {
+    id = 'dev_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+    localStorage.setItem(CLIENT_ID_KEY, id);
+  }
+  state.clientId = id;
+}
+
 function loadSavedState() {
+  initClientIdentity();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      state.surveyData.buildings = parsed.buildings || {};
-      state.surveyData.urbanPoints = Array.isArray(parsed.urbanPoints) ? parsed.urbanPoints : [];
-      state.surveyData.surveys = Array.isArray(parsed.surveys) ? parsed.surveys : [];
-      state.surveyData.doneStops = parsed.doneStops || {};
-      if (parsed.theme === 'dark' || parsed.theme === 'light') {
-        state.theme = parsed.theme;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        state.surveyData.buildings = parsed.buildings || {};
+        state.surveyData.urbanPoints = Array.isArray(parsed.urbanPoints) ? parsed.urbanPoints : [];
+        state.surveyData.surveys = Array.isArray(parsed.surveys) ? parsed.surveys : [];
+        state.surveyData.doneStops = parsed.doneStops || {};
+        if (parsed.theme === 'dark' || parsed.theme === 'light') {
+          state.theme = parsed.theme;
+        }
+      }
+    }
+
+    const shardRaw = localStorage.getItem(SYNC_SHARD_KEY);
+    if (shardRaw) {
+      const parsedShard = JSON.parse(shardRaw);
+      if (parsedShard && typeof parsedShard === 'object') {
+        state.syncDirty = Boolean(parsedShard.dirty);
+        state.ownShard = {
+          buildings: parsedShard.buildings || {},
+          urbanPoints: Array.isArray(parsedShard.urbanPoints) ? parsedShard.urbanPoints : [],
+          surveys: Array.isArray(parsedShard.surveys) ? parsedShard.surveys : [],
+          doneStops: parsedShard.doneStops || {},
+        };
+      }
+    } else {
+      // Migrar dados locais pré-existentes para o shard inicial deste dispositivo
+      const hasLegacy = Object.keys(state.surveyData.buildings).length > 0
+        || state.surveyData.urbanPoints.length > 0
+        || state.surveyData.surveys.length > 0
+        || Object.keys(state.surveyData.doneStops).length > 0;
+      if (hasLegacy) {
+        state.ownShard = {
+          buildings: { ...state.surveyData.buildings },
+          urbanPoints: [...state.surveyData.urbanPoints],
+          surveys: [...state.surveyData.surveys],
+          doneStops: { ...state.surveyData.doneStops },
+        };
+        state.syncDirty = true;
+        saveOwnShard();
       }
     }
   } catch (err) {
@@ -282,6 +356,197 @@ function saveState() {
     }));
   } catch (err) {
     console.warn('Falha ao gravar localStorage:', err);
+  }
+}
+
+function saveOwnShard() {
+  try {
+    localStorage.setItem(SYNC_SHARD_KEY, JSON.stringify({
+      dirty: state.syncDirty,
+      ...state.ownShard,
+    }));
+  } catch (err) {
+    console.warn('Falha ao gravar shard local:', err);
+  }
+}
+
+function updateSyncUi(status = state.syncStatus) {
+  state.syncStatus = status;
+  const btn = document.getElementById('btn-sync-status');
+  const sr = document.getElementById('sync-sr');
+  const detail = document.getElementById('cloud-sync-detail');
+
+  let text = 'Sincronização automática pronta';
+  if (status === 'syncing') text = 'A sincronizar com a nuvem…';
+  else if (status === 'synced') {
+    const hora = state.lastSyncAt
+      ? new Date(state.lastSyncAt).toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' })
+      : '';
+    const eqTxt = state.shardCount > 1 ? ` · ${state.shardCount} dispositivos` : '';
+    text = `Sincronizado${hora ? ` às ${hora}` : ''}${eqTxt}`;
+  } else if (status === 'offline') {
+    text = state.syncDirty
+      ? 'Offline — alterações guardadas no telemóvel (aguarda rede)'
+      : 'Offline — dados guardados localmente';
+  } else if (status === 'error') {
+    text = state.syncDirty
+      ? 'Ligação pendente — irá tentar sincronizar automaticamente'
+      : 'Sem ligação à nuvem neste momento';
+  }
+
+  if (btn) {
+    btn.dataset.sync = status;
+    btn.title = text;
+    btn.setAttribute('aria-label', text);
+  }
+  if (sr) sr.textContent = text;
+  if (detail) detail.textContent = `${text} (ID: ${state.clientId})`;
+}
+
+let syncTimer = null;
+let syncInFlight = false;
+let syncPendingAfterFlight = false;
+
+function markShardMutated() {
+  state.syncDirty = true;
+  state.syncVersion += 1;
+  saveOwnShard();
+  scheduleAutoSync();
+}
+
+function scheduleAutoSync(delayMs = 600) {
+  clearTimeout(syncTimer);
+  if (!navigator.onLine) {
+    updateSyncUi('offline');
+    return;
+  }
+  syncTimer = setTimeout(() => {
+    syncNow({ pushIfDirty: true });
+  }, delayMs);
+}
+
+function applyCloudMergedData(remoteData) {
+  if (!remoteData || typeof remoteData !== 'object') return false;
+  let changed = false;
+
+  if (remoteData.buildings && typeof remoteData.buildings === 'object') {
+    for (const [k, rem] of Object.entries(remoteData.buildings)) {
+      if (!rem || typeof rem !== 'object') continue;
+      const own = state.ownShard.buildings[k];
+      const remTs = String(rem.updatedAt || '');
+      const ownTs = String(own?.updatedAt || '');
+      if (own && ownTs > remTs) continue;
+
+      if (rem._deleted) {
+        if (state.surveyData.buildings[k]) {
+          delete state.surveyData.buildings[k];
+          updateBuildingHeight3D(Number(k), null);
+          changed = true;
+        }
+        continue;
+      }
+
+      const cur = state.surveyData.buildings[k];
+      const curTs = String(cur?.updatedAt || '');
+      if (!cur || remTs > curTs) {
+        state.surveyData.buildings[k] = rem;
+        changed = true;
+      }
+    }
+  }
+
+  if (Array.isArray(remoteData.urbanPoints)) {
+    const seenP = new Set(state.surveyData.urbanPoints.map((p) => p.id));
+    for (const p of remoteData.urbanPoints) {
+      if (p && p.id && !seenP.has(p.id)) {
+        state.surveyData.urbanPoints.push(p);
+        seenP.add(p.id);
+        changed = true;
+      }
+    }
+  }
+
+  if (Array.isArray(remoteData.surveys)) {
+    const seenS = new Set(state.surveyData.surveys.map((s) => s.id));
+    for (const sv of remoteData.surveys) {
+      if (sv && sv.id && !seenS.has(sv.id)) {
+        state.surveyData.surveys.push(sv);
+        seenS.add(sv.id);
+        changed = true;
+      }
+    }
+  }
+
+  if (remoteData.doneStops && typeof remoteData.doneStops === 'object') {
+    for (const [stopId, rawVal] of Object.entries(remoteData.doneStops)) {
+      const rem = normalizeStopEntry(rawVal);
+      const cur = state.surveyData.doneStops[stopId] ? normalizeStopEntry(state.surveyData.doneStops[stopId]) : null;
+      if (!cur || rem.updatedAt > cur.updatedAt) {
+        state.surveyData.doneStops[stopId] = rem;
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    saveState();
+    applySavedBuildingHeights();
+    rebuildUrbanPinsAndSurveyMarkers();
+    recolorAllBuildings();
+    updateTopStats();
+    if (state.drawerTab === 'routes') openRoutesDrawer();
+    else if (state.drawerTab === 'metrics') openMetricsDrawer();
+  }
+  return changed;
+}
+
+async function syncNow({ pushIfDirty = true } = {}) {
+  if (!state.clientId) initClientIdentity();
+  if (!navigator.onLine) {
+    updateSyncUi('offline');
+    return;
+  }
+  if (syncInFlight) {
+    syncPendingAfterFlight = true;
+    return;
+  }
+
+  syncInFlight = true;
+  updateSyncUi('syncing');
+  const shouldPush = Boolean(pushIfDirty && state.syncDirty);
+  const pushedVersion = state.syncVersion;
+
+  try {
+    const res = await fetch('/api/sync', shouldPush ? {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: state.clientId, shard: state.ownShard }),
+    } : {
+      method: 'GET',
+      cache: 'no-store',
+    });
+
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = await res.json();
+    if (!payload || !payload.ok) throw new Error(payload?.error || 'Resposta inválida');
+
+    if (shouldPush && state.syncVersion === pushedVersion) {
+      state.syncDirty = false;
+      saveOwnShard();
+    }
+
+    state.lastSyncAt = payload.serverTime || new Date().toISOString();
+    state.shardCount = Number(payload.shardCount || 0);
+    if (state.buildings.length) applyCloudMergedData(payload.data);
+    updateSyncUi('synced');
+  } catch {
+    updateSyncUi(navigator.onLine ? 'error' : 'offline');
+  } finally {
+    syncInFlight = false;
+    if (syncPendingAfterFlight || (state.syncDirty && navigator.onLine && state.syncVersion !== pushedVersion)) {
+      syncPendingAfterFlight = false;
+      scheduleAutoSync(250);
+    }
   }
 }
 
@@ -524,6 +789,7 @@ async function initSceneData() {
   updateTopStats();
 
   document.getElementById('loading-overlay').hidden = true;
+  syncNow({ pushIfDirty: true });
 }
 
 function buildRouteVisual(route, targetGroup, labelKind) {
@@ -1017,21 +1283,35 @@ function selectBuilding(idx, openForm = true) {
     });
 
     document.getElementById('btn-bldg-undo').addEventListener('click', () => {
-      const last = state.undoStack.pop();
-      if (!last) return;
-      if (last.prev) state.surveyData.buildings[String(last.idx)] = last.prev;
-      else delete state.surveyData.buildings[String(last.idx)];
-      updateBuildingHeight3D(last.idx, last.prev?.pisos || null);
-      saveState();
-      recolorAllBuildings();
-      updateTopStats();
-      selectBuilding(idx, true);
+      if (undoLastBuildingEdit()) selectBuilding(idx, true);
     });
   });
 }
 
+function undoLastBuildingEdit() {
+  const last = state.undoStack.pop();
+  if (!last) return false;
+  const k = String(last.idx);
+  const now = new Date().toISOString();
+  if (last.prev) {
+    const restored = { ...last.prev, updatedAt: now };
+    state.surveyData.buildings[k] = restored;
+    state.ownShard.buildings[k] = restored;
+  } else {
+    delete state.surveyData.buildings[k];
+    state.ownShard.buildings[k] = { _deleted: true, updatedAt: now };
+  }
+  updateBuildingHeight3D(last.idx, last.prev?.pisos || null);
+  saveState();
+  markShardMutated();
+  recolorAllBuildings();
+  updateTopStats();
+  return true;
+}
+
 function saveBuildingRecord(idx, patch) {
-  const prev = state.surveyData.buildings[String(idx)] ? { ...state.surveyData.buildings[String(idx)] } : null;
+  const k = String(idx);
+  const prev = state.surveyData.buildings[k] ? { ...state.surveyData.buildings[k] } : null;
   state.undoStack.push({ idx, prev });
   if (state.undoStack.length > 60) state.undoStack.shift();
 
@@ -1042,9 +1322,11 @@ function saveBuildingRecord(idx, patch) {
     team: state.teamFilter === 'ALL' ? b.team : state.teamFilter,
     updatedAt: new Date().toISOString(),
   };
-  state.surveyData.buildings[String(idx)] = merged;
+  state.surveyData.buildings[k] = merged;
+  state.ownShard.buildings[k] = merged;
   if (merged.pisos) updateBuildingHeight3D(idx, merged.pisos);
   saveState();
+  markShardMutated();
   recolorAllBuildings();
   updateTopStats();
 }
@@ -1078,15 +1360,7 @@ function openBrushDrawer() {
     });
 
     document.getElementById('btn-brush-undo').addEventListener('click', () => {
-      const last = state.undoStack.pop();
-      if (!last) return;
-      if (last.prev) state.surveyData.buildings[String(last.idx)] = last.prev;
-      else delete state.surveyData.buildings[String(last.idx)];
-      updateBuildingHeight3D(last.idx, last.prev?.pisos || null);
-      saveState();
-      recolorAllBuildings();
-      updateTopStats();
-      openBrushDrawer();
+      if (undoLastBuildingEdit()) openBrushDrawer();
     });
   });
 }
@@ -1162,8 +1436,8 @@ function openUrbanPointDrawer(coords) {
 
     document.getElementById('btn-save-up').addEventListener('click', () => {
       if (!effective) return;
-      state.surveyData.urbanPoints.push({
-        id: 'UP_' + Date.now(),
+      const point = {
+        id: 'UP_' + state.clientId + '_' + Date.now(),
         category: document.getElementById('up-cat').value,
         widthM: document.getElementById('up-width').value || null,
         surface: document.getElementById('up-surface').value,
@@ -1177,8 +1451,11 @@ function openUrbanPointDrawer(coords) {
         lon: wgs.lon,
         team: state.teamFilter === 'ALL' ? 'A' : state.teamFilter,
         createdAt: new Date().toISOString(),
-      });
+      };
+      state.surveyData.urbanPoints.push(point);
+      state.ownShard.urbanPoints.push(point);
       saveState();
+      markShardMutated();
       rebuildUrbanPinsAndSurveyMarkers();
       openUrbanPointDrawer(null);
     });
@@ -1201,7 +1478,7 @@ function openRoutesDrawer() {
     const body = document.getElementById('drawer-body');
     const activeTeam = state.teamFilter === 'ALL' ? state.routeDrawerTeam : state.teamFilter;
     const r = state.routes[activeTeam];
-    const doneCnt = r.stops.filter((s) => state.surveyData.doneStops[s.id]).length;
+    const doneCnt = r.stops.filter((s) => isStopDone(s.id)).length;
 
     body.innerHTML = `
       <div class="route-head-row" style="border-left:2px solid ${r.color};padding-left:12px;">
@@ -1220,7 +1497,7 @@ function openRoutesDrawer() {
         </div>
       </div>
       ${r.stops.map((st) => {
-        const done = Boolean(state.surveyData.doneStops[st.id]);
+        const done = isStopDone(st.id);
         const cleanTitle = st.title.replace(/\s*\(Edificio_[^)]*\)/i, '').trim();
         return `
           <div class="list-row-inline" style="opacity:${done ? 0.48 : 1};">
@@ -1254,8 +1531,11 @@ function openRoutesDrawer() {
     body.querySelectorAll('[data-stop-done]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.stopDone;
-        state.surveyData.doneStops[id] = !state.surveyData.doneStops[id];
+        const entry = { done: !isStopDone(id), updatedAt: new Date().toISOString() };
+        state.surveyData.doneStops[id] = entry;
+        state.ownShard.doneStops[id] = entry;
         saveState();
+        markShardMutated();
         openRoutesDrawer();
       });
     });
@@ -1370,8 +1650,8 @@ function openSurveysDrawer(activeProfile = 'residente') {
       const py = gps ? 8 : controls.target.y;
       const pz = gps ? gps.z : controls.target.z;
       const wgs = gps ? { lat: gps.lat, lon: gps.lon } : threeToWgs84(px, pz);
-      state.surveyData.surveys.push({
-        id: 'SRV_' + Date.now(),
+      const sv = {
+        id: 'SRV_' + state.clientId + '_' + Date.now(),
         profile: activeProfile,
         answers: { ...answers },
         notes: document.getElementById('srv-notes').value.trim(),
@@ -1382,8 +1662,11 @@ function openSurveysDrawer(activeProfile = 'residente') {
         lon: +Number(wgs.lon).toFixed(6),
         team: state.teamFilter === 'ALL' ? 'A' : state.teamFilter,
         createdAt: new Date().toISOString(),
-      });
+      };
+      state.surveyData.surveys.push(sv);
+      state.ownShard.surveys.push(sv);
       saveState();
+      markShardMutated();
       rebuildUrbanPinsAndSurveyMarkers();
       openSurveysDrawer(activeProfile);
     });
@@ -1683,9 +1966,11 @@ function mergeOtherTeamJson(file) {
         const cur = state.surveyData.buildings[k];
         if (!cur) {
           state.surveyData.buildings[k] = inc;
+          state.ownShard.buildings[k] = inc;
           addedB++;
         } else if ((inc.updatedAt || '') > (cur.updatedAt || '')) {
           state.surveyData.buildings[k] = inc;
+          state.ownShard.buildings[k] = inc;
           updatedB++;
         }
       });
@@ -1694,6 +1979,7 @@ function mergeOtherTeamJson(file) {
       (incoming.urbanPoints || []).forEach((p) => {
         if (!seenP.has(p.id)) {
           state.surveyData.urbanPoints.push(p);
+          state.ownShard.urbanPoints.push(p);
           addedP++;
         }
       });
@@ -1702,18 +1988,24 @@ function mergeOtherTeamJson(file) {
       (incoming.surveys || []).forEach((s) => {
         if (!seenS.has(s.id)) {
           state.surveyData.surveys.push(s);
+          state.ownShard.surveys.push(s);
           addedS++;
         }
       });
 
       Object.entries(incoming.doneStops || {}).forEach(([k, v]) => {
-        if (v) state.surveyData.doneStops[k] = true;
+        const norm = normalizeStopEntry(v);
+        if (norm.done) {
+          state.surveyData.doneStops[k] = norm;
+          state.ownShard.doneStops[k] = norm;
+        }
       });
 
       applySavedBuildingHeights();
       rebuildUrbanPinsAndSurveyMarkers();
       recolorAllBuildings();
       saveState();
+      markShardMutated();
       updateTopStats();
       statusEl.textContent = `Fusão concluída: +${addedB} edifícios novos, ${updatedB} actualizados, +${addedP} pontos urbanos, +${addedS} inquéritos.`;
     } catch (err) {
@@ -2086,6 +2378,33 @@ function bindUI() {
     });
   }
 
+  document.getElementById('btn-sync-status')?.addEventListener('click', () => {
+    syncNow({ pushIfDirty: true });
+  });
+  document.getElementById('btn-force-sync')?.addEventListener('click', () => {
+    syncNow({ pushIfDirty: true });
+  });
+
+  window.addEventListener('online', () => {
+    syncNow({ pushIfDirty: true });
+  });
+  window.addEventListener('offline', () => {
+    updateSyncUi('offline');
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') syncNow({ pushIfDirty: true });
+  });
+  window.addEventListener('pagehide', () => {
+    if (state.syncDirty && navigator.onLine && navigator.sendBeacon) {
+      navigator.sendBeacon('/api/sync', JSON.stringify({ clientId: state.clientId, shard: state.ownShard }));
+    }
+  });
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && navigator.onLine) {
+      syncNow({ pushIfDirty: true });
+    }
+  }, 12000);
+
   document.getElementById('btn-exp-json').addEventListener('click', exportBackupJson);
   document.getElementById('btn-exp-geojson').addEventListener('click', exportGeoJson);
   document.getElementById('btn-exp-csv-bldgs').addEventListener('click', exportBuildingsCsv);
@@ -2097,8 +2416,9 @@ function bindUI() {
   });
 
   document.getElementById('btn-reset-local').addEventListener('click', () => {
-    if (!confirm('Apagar todos os registos locais deste dispositivo? Faça primeiro backup JSON.')) return;
+    if (!confirm('Limpar a cache local deste dispositivo? Os dados já sincronizados permanecem na nuvem.')) return;
     localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(SYNC_SHARD_KEY);
     location.reload();
   });
 }
@@ -2160,6 +2480,7 @@ function handleResize() {
   }
 }
 window.addEventListener('resize', handleResize);
+window.visualViewport?.addEventListener('resize', handleResize);
 
 function animate() {
   requestAnimationFrame(animate);
@@ -2173,6 +2494,7 @@ function animate() {
 // ---------------------------------------------------------------------------
 loadSavedState();
 setTheme(state.theme);
+updateSyncUi(navigator.onLine ? 'idle' : 'offline');
 bindUI();
 handleResize();
 animate();
