@@ -8,6 +8,7 @@ const STORAGE_KEY = 'macaneta_3d_campo_v1';
 // ---------------------------------------------------------------------------
 const state = {
   teamFilter: 'ALL',       // 'ALL' | 'A' | 'B'
+  routeDrawerTeam: 'A',    // 'A' | 'B' (quando Equipa = ALL)
   mode: 'inspect',         // 'inspect' | 'brush' | 'urbanPoint' | 'radius'
   colorMode: 'progress',   // progress | use | typology | floors | exclusion | coast100 | albergo | team
   theme: 'light',
@@ -17,6 +18,11 @@ const state = {
   pendingPointPos: null,   // { x, y, z, lat, lon }
   radiusCenter: null,      // { x, y, z }
   undoStack: [],
+  // GPS vivo (Android + iOS)
+  gpsActive: false,
+  gpsWatchId: null,
+  gpsHeading: null,
+  lastGps: null,           // { lat, lon, acc, x, z, inBounds }
   // Dados carregados
   meta: null,
   buildings: [],
@@ -109,57 +115,67 @@ const BRUSH_PRESETS = {
 // ---------------------------------------------------------------------------
 // Paletas por modo de coloração
 // ---------------------------------------------------------------------------
+// Ícones SVG inline (16x16 stroke minimal) para acções no painel
+const SVG_ATTRS = 'width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"';
+const ICONS = {
+  target: `<svg ${SVG_ATTRS}><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>`,
+  check: `<svg ${SVG_ATTRS}><path d="M5 13l4 4L19 7"/></svg>`,
+  radius: `<svg ${SVG_ATTRS}><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>`,
+  undo: `<svg ${SVG_ATTRS}><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-2"/></svg>`,
+  clear: `<svg ${SVG_ATTRS}><path d="M6 6l12 12M18 6L6 18"/></svg>`,
+};
+
 const COLOR_SCHEMES = {
   progress: [
-    ['Mapeado (Verificado)', '#D9381E'],
-    ['Equipamento Base', '#2563EB'],
-    ['Pendente Equipa A', '#EDEBE4'],
-    ['Pendente Equipa B', '#F6F4EE'],
+    ['Mapeado', '#B81D24'],
+    ['Equipamento', '#2F5D8C'],
+    ['Pendente A', '#DFDDD4'],
+    ['Pendente B', '#E8E6DE'],
   ],
   use: [
-    ['Habitacional', '#E0B973'],
-    ['Turístico/Lodge', '#D9381E'],
-    ['Comércio/Barraca', '#2563EB'],
-    ['Equipamento', '#0F766E'],
-    ['Apoio Pesca', '#0284C7'],
-    ['Vazio/Ruína', '#6B7280'],
-    ['Não mapeado', '#D5D2C9'],
+    ['Habitação', '#D4A85C'],
+    ['Turismo', '#B81D24'],
+    ['Comércio', '#2F5D8C'],
+    ['Equipamento', '#2D7A53'],
+    ['Pesca', '#2A7A8C'],
+    ['Vazio/Ruína', '#6E6D66'],
+    ['Pendente', '#DFDDD4'],
   ],
   typology: [
-    ['Caniço/Estacas', '#D97706'],
-    ['Bloco Aparente', '#78716C'],
-    ['Bloco Rebocado', '#E7E5E4'],
-    ['Madeira/Deck', '#92400E'],
-    ['Misto', '#0D9488'],
-    ['Não mapeado', '#D5D2C9'],
+    ['Caniço', '#C88A2E'],
+    ['Bloco aparente', '#7A766E'],
+    ['Bloco rebocado', '#E5E2D9'],
+    ['Madeira', '#8C5230'],
+    ['Misto', '#2D7A53'],
+    ['Pendente', '#DFDDD4'],
   ],
   floors: [
-    ['R/C (1 piso)', '#A8A29E'],
-    ['R/C+1 (2 pisos)', '#F59E0B'],
-    ['R/C+2+ (3+ pisos)', '#D9381E'],
-    ['Não mapeado', '#D5D2C9'],
+    ['R/C', '#9E9B92'],
+    ['R/C+1', '#C88A2E'],
+    ['R/C+2+', '#B81D24'],
+    ['Pendente', '#DFDDD4'],
   ],
   exclusion: [
-    ['Permeabilidade Total', '#16A34A'],
-    ['Semi-permeável', '#F59E0B'],
-    ['Opaco / Recinto Murado', '#DC2626'],
-    ['Não mapeado', '#D5D2C9'],
+    ['Aberto', '#2D7A53'],
+    ['Semi-permeável', '#C88A2E'],
+    ['Murado', '#B81D24'],
+    ['Pendente', '#DFDDD4'],
   ],
   coast100: [
-    ['Dentro da Faixa 100m (Alerta)', '#DC2626'],
-    ['100m – 250m (Transição)', '#F59E0B'],
-    ['Fora (> 250m)', '#CFCBC2'],
+    ['Faixa 100 m', '#B81D24'],
+    ['100–250 m', '#C88A2E'],
+    ['> 250 m', '#DFDDD4'],
   ],
   albergo: [
-    ['Unidade Central (Recepção)', '#D9381E'],
-    ['Alojamento / Retrofit', '#EA580C'],
-    ['Nó Comunitário', '#2563EB'],
-    ['Espaço Público', '#0D9488'],
-    ['Sem indicação', '#D5D2C9'],
+    ['Unidade Central', '#B81D24'],
+    ['Retrofit', '#D4722A'],
+    ['Nó Comunitário', '#2F5D8C'],
+    ['Espaço Público', '#2D7A53'],
+    ['Pendente', '#DFDDD4'],
   ],
   team: [
-    ['Equipa A (Sector Norte)', '#2563EB'],
-    ['Equipa B (Núcleo & Costa)', '#D9381E'],
+    ['Equipa A', '#2F5D8C'],
+    ['Equipa B', '#B81D24'],
   ],
 };
 
@@ -281,7 +297,8 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#F8F8F8');
+scene.background = new THREE.Color('#EBEAE4');
+scene.fog = new THREE.FogExp2('#EBEAE4', 0.00022);
 
 const camera = new THREE.PerspectiveCamera(44, canvas.clientWidth / canvas.clientHeight, 2, 12000);
 camera.position.set(520, 680, 920);
@@ -294,15 +311,15 @@ controls.minDistance = 25;
 controls.maxDistance = 3800;
 controls.target.set(0, 12, 150);
 
-// Iluminação limpa de maquete arquitectónica
-const hemiLight = new THREE.HemisphereLight('#FFFDF8', '#B8B0A0', 1.15);
+// Iluminação de maquete arquitectónica sem encandeamento
+const hemiLight = new THREE.HemisphereLight('#FAF8F2', '#AEA798', 1.12);
 scene.add(hemiLight);
 
-const sunLight = new THREE.DirectionalLight('#FFF7E8', 1.55);
+const sunLight = new THREE.DirectionalLight('#FFF5E0', 1.45);
 sunLight.position.set(620, 980, 440);
 scene.add(sunLight);
 
-const fillLight = new THREE.DirectionalLight('#DCE7F5', 0.45);
+const fillLight = new THREE.DirectionalLight('#CBD9EC', 0.48);
 fillLight.position.set(-550, 420, -400);
 scene.add(fillLight);
 
@@ -370,14 +387,14 @@ async function initSceneData() {
   const terrGeo = sliceMeshGeometry(staticBuf, meta.meshes.terrain);
   terrainMesh = new THREE.Mesh(
     terrGeo,
-    new THREE.MeshStandardMaterial({ color: '#C6B79E', roughness: 0.94, metalness: 0.0 })
+    new THREE.MeshStandardMaterial({ color: '#D4C7AF', roughness: 0.96, metalness: 0.0 })
   );
   layers.terrain.add(terrainMesh);
 
   const plinthGeo = sliceMeshGeometry(staticBuf, meta.meshes.plinth);
   layers.terrain.add(new THREE.Mesh(
     plinthGeo,
-    new THREE.MeshStandardMaterial({ color: '#27292E', roughness: 0.9, metalness: 0.05 })
+    new THREE.MeshStandardMaterial({ color: '#2B2B28', roughness: 0.9, metalness: 0.04 })
   ));
 
   // Curvas 1m
@@ -387,33 +404,33 @@ async function initSceneData() {
   cGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
   layers.contours.add(new THREE.LineSegments(
     cGeo,
-    new THREE.LineBasicMaterial({ color: '#8F7B5E', transparent: true, opacity: 0.42 })
+    new THREE.LineBasicMaterial({ color: '#8C7E65', transparent: true, opacity: 0.36 })
   ));
 
   // Água
   const rioGeo = sliceMeshGeometry(staticBuf, meta.meshes.water_rios);
   layers.water.add(new THREE.Mesh(
     rioGeo,
-    new THREE.MeshStandardMaterial({ color: '#5893AD', roughness: 0.35, metalness: 0.08 })
+    new THREE.MeshStandardMaterial({ color: '#648EA6', roughness: 0.38, metalness: 0.06 })
   ));
   const oceGeo = sliceMeshGeometry(staticBuf, meta.meshes.water_oceano);
   layers.water.add(new THREE.Mesh(
     oceGeo,
-    new THREE.MeshStandardMaterial({ color: '#4583A6', roughness: 0.3, metalness: 0.1 })
+    new THREE.MeshStandardMaterial({ color: '#4E7B96', roughness: 0.32, metalness: 0.08 })
   ));
 
   // Vias (4 classes)
   const roadPalette = {
-    road_distribuidora: '#363940',
-    road_terciaria: '#565B64',
-    road_residencial: '#857C6E',
-    road_atalho: '#AD9E86',
+    road_distribuidora: '#3B3D42',
+    road_terciaria: '#5A5E64',
+    road_residencial: '#918778',
+    road_atalho: '#B8AA93',
   };
   Object.entries(roadPalette).forEach(([key, col]) => {
     const rGeo = sliceMeshGeometry(staticBuf, meta.meshes[key]);
     layers.roads.add(new THREE.Mesh(
       rGeo,
-      new THREE.MeshStandardMaterial({ color: col, roughness: 0.88, metalness: 0.0 })
+      new THREE.MeshStandardMaterial({ color: col, roughness: 0.9, metalness: 0.0 })
     ));
   });
 
@@ -421,7 +438,7 @@ async function initSceneData() {
   const wallGeo = sliceMeshGeometry(staticBuf, meta.meshes.walls);
   layers.walls.add(new THREE.Mesh(
     wallGeo,
-    new THREE.MeshStandardMaterial({ color: '#9E4B3B', roughness: 0.85, metalness: 0.02 })
+    new THREE.MeshStandardMaterial({ color: '#A35849', roughness: 0.88, metalness: 0.02 })
   ));
 
   // Árvores (2 InstancedMesh: troncos + copas)
@@ -433,12 +450,12 @@ async function initSceneData() {
 
   const trunkInst = new THREE.InstancedMesh(
     trunkGeo,
-    new THREE.MeshStandardMaterial({ color: '#5B4636', roughness: 0.92 }),
+    new THREE.MeshStandardMaterial({ color: '#5D4A3B', roughness: 0.94 }),
     nTrees
   );
   const canopyInst = new THREE.InstancedMesh(
     canopyGeo,
-    new THREE.MeshStandardMaterial({ color: '#4A6E4D', roughness: 0.88 }),
+    new THREE.MeshStandardMaterial({ color: '#58785A', roughness: 0.9 }),
     nTrees
   );
   const dummy = new THREE.Object3D();
@@ -559,78 +576,78 @@ function getBuildingRecord(idx) {
 function getBuildingDisplayColor(b) {
   const rec = getBuildingRecord(b.idx);
   const dimByTeam = state.teamFilter !== 'ALL' && b.team !== state.teamFilter;
-  let hex = '#D5D2C9';
+  let hex = '#DFDDD4';
 
   switch (state.colorMode) {
     case 'progress':
-      if (rec) hex = '#D9381E';
-      else if (b.isEquip) hex = '#2563EB';
-      else hex = b.team === 'A' ? '#EDEBE4' : '#F6F4EE';
+      if (rec) hex = '#B81D24';
+      else if (b.isEquip) hex = '#2F5D8C';
+      else hex = b.team === 'A' ? '#DFDDD4' : '#E8E6DE';
       break;
     case 'use': {
       const map = {
-        'Habitacional': '#E0B973',
-        'Turístico/Lodge': '#D9381E',
-        'Comércio/Barraca': '#2563EB',
-        'Equipamento': '#0F766E',
-        'Apoio Pesca': '#0284C7',
-        'Vazio/Ruína': '#6B7280',
+        'Habitacional': '#D4A85C',
+        'Turístico/Lodge': '#B81D24',
+        'Comércio/Barraca': '#2F5D8C',
+        'Equipamento': '#2D7A53',
+        'Apoio Pesca': '#2A7A8C',
+        'Vazio/Ruína': '#6E6D66',
       };
-      hex = rec?.uso ? (map[rec.uso] || '#D5D2C9') : (b.isEquip ? '#0F766E' : '#D5D2C9');
+      hex = rec?.uso ? (map[rec.uso] || '#DFDDD4') : (b.isEquip ? '#2D7A53' : '#DFDDD4');
       break;
     }
     case 'typology': {
       const map = {
-        'Caniço/Estacas': '#D97706',
-        'Bloco Aparente': '#78716C',
-        'Bloco Rebocado': '#E7E5E4',
-        'Madeira/Deck': '#92400E',
-        'Misto': '#0D9488',
+        'Caniço/Estacas': '#C88A2E',
+        'Bloco Aparente': '#7A766E',
+        'Bloco Rebocado': '#E5E2D9',
+        'Madeira/Deck': '#8C5230',
+        'Misto': '#2D7A53',
       };
-      hex = rec?.paredes ? (map[rec.paredes] || '#D5D2C9') : '#D5D2C9';
+      hex = rec?.paredes ? (map[rec.paredes] || '#DFDDD4') : '#DFDDD4';
       break;
     }
     case 'floors': {
       const p = rec?.pisos || 0;
-      if (p === 1) hex = '#A8A29E';
-      else if (p === 2) hex = '#F59E0B';
-      else if (p >= 3) hex = '#D9381E';
-      else hex = '#D5D2C9';
+      if (p === 1) hex = '#9E9B92';
+      else if (p === 2) hex = '#C88A2E';
+      else if (p >= 3) hex = '#B81D24';
+      else hex = '#DFDDD4';
       break;
     }
     case 'exclusion': {
       const perm = rec?.permeabilidade;
-      if (perm === 'Total') hex = '#16A34A';
-      else if (perm === 'Semi-permeável') hex = '#F59E0B';
-      else if (perm === 'Opaco (Recinto)') hex = '#DC2626';
-      else hex = '#D5D2C9';
+      if (perm === 'Total') hex = '#2D7A53';
+      else if (perm === 'Semi-permeável') hex = '#C88A2E';
+      else if (perm === 'Opaco (Recinto)') hex = '#B81D24';
+      else hex = '#DFDDD4';
       break;
     }
     case 'coast100':
-      if (b.in100mZone) hex = '#DC2626';
-      else if (b.distCoastM <= 250) hex = '#F59E0B';
-      else hex = '#CFCBC2';
+      if (b.in100mZone) hex = '#B81D24';
+      else if (b.distCoastM <= 250) hex = '#C88A2E';
+      else hex = '#DFDDD4';
       break;
     case 'albergo': {
       const map = {
-        'Unidade Central': '#D9381E',
-        'Alojamento Retrofit': '#EA580C',
-        'Nó Comunitário': '#2563EB',
-        'Espaço Público': '#0D9488',
+        'Unidade Central': '#B81D24',
+        'Alojamento Retrofit': '#D4722A',
+        'Nó Comunitário': '#2F5D8C',
+        'Espaço Público': '#2D7A53',
       };
-      hex = rec?.albergo ? (map[rec.albergo] || '#D5D2C9') : '#D5D2C9';
+      hex = rec?.albergo ? (map[rec.albergo] || '#DFDDD4') : '#DFDDD4';
       break;
     }
     case 'team':
-      hex = b.team === 'A' ? '#2563EB' : '#D9381E';
+      hex = b.team === 'A' ? '#2F5D8C' : '#B81D24';
       break;
   }
 
   const col = new THREE.Color(hex);
   if (state.selectedIdx === b.idx) {
-    col.lerp(new THREE.Color('#111111'), 0.28);
+    col.lerp(new THREE.Color('#161614'), 0.28);
   } else if (dimByTeam) {
-    col.lerp(new THREE.Color(state.theme === 'dark' ? '#1E2024' : '#ECEAE4'), 0.72);
+    col.lerp(new THREE.Color(state.theme === 'dark' ? '#1C1E22' : '#EBEAE4'), 0.72);
   }
   return col;
 }
@@ -748,7 +765,7 @@ function showRadiusRings(cx, cy, cz) {
     const geo = new THREE.BufferGeometry().setFromPoints(pts);
     return new THREE.Line(geo, new THREE.LineBasicMaterial({ color: colorHex }));
   };
-  layers.radiusOverlay.add(makeRing(200, '#D9381E'), makeRing(400, '#2563EB'));
+  layers.radiusOverlay.add(makeRing(200, '#B81D24'), makeRing(400, '#2F5D8C'));
 
   // Calcular estatísticas dentro de 200m e 400m
   const in200 = [], in400 = [];
@@ -766,10 +783,9 @@ function showRadiusRings(cx, cy, cz) {
   const mapped200 = in200.filter((b) => Boolean(getBuildingRecord(b.idx))).length;
   const mapped400 = in400.filter((b) => Boolean(getBuildingRecord(b.idx))).length;
 
-  openDrawer('radius', 'Isócrona pedonal', 'Raio 200 m e 400 m (Albergo Diffuso)', () => {
+  openDrawer('radius', 'Isócrona pedonal', '200 m / 400 m', () => {
     const body = document.getElementById('drawer-body');
     body.innerHTML = `
-      <p class="muted-note" style="padding-bottom:8px;">Regra de Confalonieri (200 m até à unidade central) e limiar costeiro adaptado (400 m) em areia solta.</p>
       <div class="kpi-strip">
         <div><span class="kpi-label">Edif. ≤ 200 m</span><span class="kpi-val num">${in200.length}</span></div>
         <div><span class="kpi-label">Equip. ≤ 200 m</span><span class="kpi-val num">${eq200.length}</span></div>
@@ -777,15 +793,15 @@ function showRadiusRings(cx, cy, cz) {
       </div>
       <div class="kpi-strip">
         <div><span class="kpi-label">Edif. ≤ 400 m</span><span class="kpi-val num">${in400.length}</span></div>
-        <div><span class="kpi-label">Mapeados 400 m</span><span class="kpi-val num">${mapped400}</span></div>
-        <div><span class="kpi-label">Praia aprox.</span><span class="kpi-val num">${Number.isFinite(minCoast) ? Math.round(minCoast) + ' m' : '—'}</span></div>
+        <div><span class="kpi-label">Mapeados</span><span class="kpi-val num">${mapped400}</span></div>
+        <div><span class="kpi-label">Praia</span><span class="kpi-val num">${Number.isFinite(minCoast) ? Math.round(minCoast) + ' m' : '—'}</span></div>
       </div>
       <div class="field-line">
-        <span class="field-label">Equipamentos dentro de 200 m</span>
-        ${eq200.length ? eq200.map((e) => `<div style="font-size:13px;">${e.id} · ${e.equipName || e.daeName} <span class="muted-note num">(${Math.round(e.footprintM2)} m²)</span></div>`).join('') : '<span class="muted-note">Nenhum equipamento registado neste raio.</span>'}
+        <span class="field-label">Equipamentos ≤ 200 m</span>
+        ${eq200.length ? eq200.map((e) => `<div style="font-size:13px;">${e.id} · ${e.equipName || e.daeName} <span class="muted-note num">${Math.round(e.footprintM2)} m²</span></div>`).join('') : '<span class="muted-note">Nenhum neste raio.</span>'}
       </div>
       <div class="drawer-foot">
-        <button type="button" class="text-tab" id="btn-clear-radius">Limpar anéis 3D</button>
+        <button type="button" class="text-tab" id="btn-clear-radius" title="Limpar anéis 3D">${ICONS.clear} Limpar</button>
       </div>
     `;
     document.getElementById('btn-clear-radius').addEventListener('click', () => {
@@ -810,7 +826,7 @@ function selectBuilding(idx, openForm = true) {
   const cos = b.cosBase != null ? b.cosBase : (b.parcelAreaM2 ? +(b.footprintM2 / b.parcelAreaM2).toFixed(3) : null);
   const cas = cos != null ? +(cos * floors).toFixed(3) : null;
 
-  const subText = `${b.footprintM2} m² · ${cos != null ? `COS ${cos} · CAS <span id="live-cas">${cas}</span>` : 'sem parcela'} · ${b.distCoastM} m costa · Eq. ${b.team}`;
+  const subText = `${b.footprintM2} m² · ${cos != null ? `COS ${cos} · CAS <span id="live-cas">${cas}</span>` : `${b.distCoastM} m costa`} · Eq. ${b.team}`;
 
   openDrawer('building', `${b.id} · ${b.equipName || b.daeName}`, subText, () => {
     const body = document.getElementById('drawer-body');
@@ -944,8 +960,8 @@ function selectBuilding(idx, openForm = true) {
       </details>
 
       <div class="drawer-foot">
-        <button type="button" class="text-tab" id="btn-bldg-radius">Medir raio 200 m</button>
-        <button type="button" class="text-tab" id="btn-bldg-undo" ${state.undoStack.length ? '' : 'disabled'}>Desfazer</button>
+        <button type="button" class="text-tab" id="btn-bldg-radius" title="Medir raio 200 m">${ICONS.radius} Raio 200 m</button>
+        <button type="button" class="text-tab" id="btn-bldg-undo" title="Desfazer última edição" ${state.undoStack.length ? '' : 'disabled'}>${ICONS.undo} Desfazer</button>
       </div>
     `;
 
@@ -1037,7 +1053,7 @@ function saveBuildingRecord(idx, patch) {
 // Modo Pincel Rápido (Drawer)
 // ---------------------------------------------------------------------------
 function openBrushDrawer() {
-  openDrawer('brush', 'Pincel rápido', 'Clique num edifício 3D para aplicar o padrão', () => {
+  openDrawer('brush', 'Pincel', 'Toque num edifício para aplicar', () => {
     const body = document.getElementById('drawer-body');
     const itemsHtml = Object.entries(BRUSH_PRESETS).map(([k, pr]) => `
       <div class="list-row">
@@ -1049,7 +1065,7 @@ function openBrushDrawer() {
     body.innerHTML = `
       ${itemsHtml}
       <div class="drawer-foot">
-        <button type="button" class="text-tab" id="btn-brush-undo" ${state.undoStack.length ? '' : 'disabled'}>Desfazer último (${state.undoStack.length})</button>
+        <button type="button" class="text-tab" id="btn-brush-undo" title="Desfazer último" ${state.undoStack.length ? '' : 'disabled'}>${ICONS.undo} Desfazer (${state.undoStack.length})</button>
       </div>
     `;
 
@@ -1079,11 +1095,13 @@ function openBrushDrawer() {
 // Ponto de Observação Urbana (Espaço Público / Vias / Conflitos)
 // ---------------------------------------------------------------------------
 function openUrbanPointDrawer(coords) {
-  openDrawer('urbanPoint', 'Novo ponto urbano', 'Espaço público, vias e conflitos', () => {
+  openDrawer('urbanPoint', 'Novo ponto', 'Espaço público e vias', () => {
     const body = document.getElementById('drawer-body');
-    const wgs = coords ? threeToWgs84(coords.x, coords.z) : { lat: '', lon: '' };
+    const effective = coords || (state.lastGps?.inBounds ? { x: state.lastGps.x, y: 8, z: state.lastGps.z } : null);
+    const wgs = effective ? threeToWgs84(effective.x, effective.z) : { lat: '', lon: '' };
+    const coordSrc = coords ? 'Maquete' : (effective ? `GPS ±${Math.round(state.lastGps.acc)} m` : '');
     body.innerHTML = `
-      ${coords ? `<div class="muted-note num" style="padding:6px 0;border-bottom:1px solid var(--rule);">Local: ${wgs.lat}, ${wgs.lon}</div>` : '<div class="warn-line">Clique no terreno ou via na maquete 3D para fixar o ponto.</div>'}
+      ${effective ? `<div class="muted-note num" style="padding:6px 0;border-bottom:1px solid var(--rule);">${coordSrc}: ${wgs.lat}, ${wgs.lon}</div>` : '<div class="warn-line">Toque no terreno/via na maquete 3D ou active o GPS.</div>'}
       <div class="field-line">
         <label class="field-label" for="up-cat">Categoria</label>
         <select id="up-cat" class="select-plain">
@@ -1128,22 +1146,22 @@ function openUrbanPointDrawer(coords) {
         <textarea id="up-notes" class="textarea-line" placeholder="Ex: caminho tradicional para a praia fechado com arame farpado…"></textarea>
       </div>
       <div style="padding:10px 0;">
-        <button type="button" class="btn-primary-flat" id="btn-save-up" ${coords ? '' : 'disabled'}>Gravar ponto no mapa 3D</button>
+        <button type="button" class="btn-primary-flat" id="btn-save-up" ${effective ? '' : 'disabled'}>Gravar ponto</button>
       </div>
       <div class="field-line">
-        <span class="field-label">Pontos registados (${state.surveyData.urbanPoints.length})</span>
+        <span class="field-label">Registados (${state.surveyData.urbanPoints.length})</span>
         ${state.surveyData.urbanPoints.slice().reverse().map((p) => `
           <div class="list-row">
             <div class="list-row-head"><span>${p.category}</span><span class="muted-note">Eq. ${p.team}</span></div>
-            <div class="muted-note">${p.surface} · Sombra: ${p.shade} ${p.widthM ? `· ${p.widthM} m` : ''}</div>
+            <div class="muted-note">${p.surface} · ${p.shade} ${p.widthM ? `· ${p.widthM} m` : ''}</div>
             ${p.notes ? `<div style="font-size:12.5px;">${p.notes}</div>` : ''}
           </div>
-        `).join('') || '<span class="muted-note">Nenhum ponto urbano registado ainda.</span>'}
+        `).join('') || '<span class="muted-note">Sem registos.</span>'}
       </div>
     `;
 
     document.getElementById('btn-save-up').addEventListener('click', () => {
-      if (!coords) return;
+      if (!effective) return;
       state.surveyData.urbanPoints.push({
         id: 'UP_' + Date.now(),
         category: document.getElementById('up-cat').value,
@@ -1152,9 +1170,9 @@ function openUrbanPointDrawer(coords) {
         shade: document.getElementById('up-shade').value,
         conflict: document.getElementById('up-conflict').value,
         notes: document.getElementById('up-notes').value.trim(),
-        x: +coords.x.toFixed(2),
-        y: +coords.y.toFixed(2),
-        z: +coords.z.toFixed(2),
+        x: +effective.x.toFixed(2),
+        y: +effective.y.toFixed(2),
+        z: +effective.z.toFixed(2),
         lat: wgs.lat,
         lon: wgs.lon,
         team: state.teamFilter === 'ALL' ? 'A' : state.teamFilter,
@@ -1168,43 +1186,63 @@ function openUrbanPointDrawer(coords) {
 }
 
 // ---------------------------------------------------------------------------
-// Painel de Rotas Optimizadas (Equipa A & Equipa B)
+// Painel de Rotas (Equipa A ou Equipa B — formato compacto de campo)
 // ---------------------------------------------------------------------------
-function openRoutesDrawer() {
-  openDrawer('routes', 'Rotas optimizadas', '2 investigadores · 0 sobreposição', () => {
-    const body = document.getElementById('drawer-body');
-    const teamsToShow = state.teamFilter === 'ALL' ? ['A', 'B'] : [state.teamFilter];
+function shortFocusLabel(text) {
+  if (!text) return '';
+  let clean = text.split(/[—–(+]/)[0].trim();
+  let words = clean.split(/\s+/).slice(0, 5).join(' ');
+  words = words.replace(/\s+(de|da|do|das|dos|para|por|em|no|na|nos|nas|com|e|a|o)$/i, '').trim();
+  return words.length > 34 ? words.slice(0, 32).trim() + '…' : words;
+}
 
-    body.innerHTML = teamsToShow.map((tKey) => {
-      const r = state.routes[tKey];
-      return `
-        <div class="list-row" style="border-left:2px solid ${r.color};padding-left:10px;">
-          <div class="list-row-head"><span>${r.name}</span></div>
-          <div class="muted-note num">${(r.totalDistM / 1000).toFixed(2)} km · ~${Math.round(r.estTotalMin / 60)}h ${r.estTotalMin % 60}m · ${r.stops.length} paragens</div>
-          <div class="row-actions">
-            <a class="text-tab" style="text-decoration:none;" href="./exports/Rota_Equipa_${tKey}.kml" download>Descarregar KML</a>
-            <a class="text-tab" style="text-decoration:none;" href="./exports/Rota_Equipa_${tKey}.gpx" download>Descarregar GPX</a>
-          </div>
-        </div>
-        ${r.stops.map((st) => {
-          const done = Boolean(state.surveyData.doneStops[st.id]);
-          return `
-            <div class="list-row" style="opacity:${done ? 0.55 : 1};">
-              <div class="list-row-head">
-                <span><span class="num" style="color:${r.color};">${st.id}</span> · ${st.title}</span>
-                <span class="muted-note num">${st.time}</span>
-              </div>
-              <div style="font-size:12.5px;">${st.focus}</div>
-              <div class="muted-note num">Inquérito: ${st.survey} · ${st.nearbyBuildings} edif. (${st.distCumM} m)</div>
-              <div class="row-actions">
-                <button type="button" class="text-tab" data-fly="${st.x},${st.y},${st.z}">Centrar 3D</button>
-                <button type="button" class="text-tab" data-stop-done="${st.id}">${done ? 'Concluída ✓' : 'Marcar feita'}</button>
-              </div>
+function openRoutesDrawer() {
+  openDrawer('routes', 'Rotas', '', () => {
+    const body = document.getElementById('drawer-body');
+    const activeTeam = state.teamFilter === 'ALL' ? state.routeDrawerTeam : state.teamFilter;
+    const r = state.routes[activeTeam];
+    const doneCnt = r.stops.filter((s) => state.surveyData.doneStops[s.id]).length;
+
+    body.innerHTML = `
+      <div class="route-head-row" style="border-left:2px solid ${r.color};padding-left:10px;">
+        <div>
+          ${state.teamFilter === 'ALL' ? `
+            <div class="route-tabs">
+              <button type="button" class="text-tab ${activeTeam === 'A' ? 'is-active' : ''}" data-rteam="A">Equipa A</button>
+              <button type="button" class="text-tab ${activeTeam === 'B' ? 'is-active' : ''}" data-rteam="B">Equipa B</button>
             </div>
-          `;
-        }).join('')}
-      `;
-    }).join('');
+          ` : `<div style="font-size:13px;font-weight:500;">${r.name}</div>`}
+          <div class="muted-note num">${(r.totalDistM / 1000).toFixed(1)} km · ${doneCnt}/${r.stops.length} paragens</div>
+        </div>
+        <div class="route-dl">
+          <a class="text-tab" href="./exports/Rota_Equipa_${activeTeam}.kml" download title="Descarregar KML">KML</a>
+          <a class="text-tab" href="./exports/Rota_Equipa_${activeTeam}.gpx" download title="Descarregar GPX">GPX</a>
+        </div>
+      </div>
+      ${r.stops.map((st) => {
+        const done = Boolean(state.surveyData.doneStops[st.id]);
+        const cleanTitle = st.title.replace(/\s*\(Edificio_[^)]*\)/i, '').trim();
+        return `
+          <div class="list-row-inline" style="opacity:${done ? 0.48 : 1};">
+            <div class="list-row-main">
+              <div class="list-row-title"><span class="num" style="color:${r.color};">${st.id}</span> ${cleanTitle}</div>
+              <div class="list-row-sub">${shortFocusLabel(st.focus)} · <span class="num">${st.time}</span></div>
+            </div>
+            <div class="row-icons">
+              <button type="button" class="icon-tab" data-fly="${st.x},${st.y},${st.z}" aria-label="Centrar ${st.id}" title="Centrar 3D">${ICONS.target}</button>
+              <button type="button" class="icon-tab ${done ? 'is-active' : ''}" data-stop-done="${st.id}" aria-label="Marcar ${st.id}" title="${done ? 'Concluída' : 'Marcar feita'}">${ICONS.check}</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    `;
+
+    body.querySelectorAll('[data-rteam]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.routeDrawerTeam = btn.dataset.rteam;
+        openRoutesDrawer();
+      });
+    });
 
     body.querySelectorAll('[data-fly]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1266,7 +1304,7 @@ const SURVEY_PROFILES = {
 };
 
 function openSurveysDrawer(activeProfile = 'residente') {
-  openDrawer('surveys', 'Inquéritos aos cidadãos', 'Escala social e governação', () => {
+  openDrawer('surveys', 'Inquéritos', '4 perfis de campo', () => {
     const body = document.getElementById('drawer-body');
     const prof = SURVEY_PROFILES[activeProfile];
     const answers = {};
@@ -1327,18 +1365,21 @@ function openSurveysDrawer(activeProfile = 'residente') {
     });
 
     document.getElementById('btn-save-survey').addEventListener('click', () => {
-      const target = controls.target;
-      const wgs = threeToWgs84(target.x, target.z);
+      const gps = state.lastGps?.inBounds ? state.lastGps : null;
+      const px = gps ? gps.x : controls.target.x;
+      const py = gps ? 8 : controls.target.y;
+      const pz = gps ? gps.z : controls.target.z;
+      const wgs = gps ? { lat: gps.lat, lon: gps.lon } : threeToWgs84(px, pz);
       state.surveyData.surveys.push({
         id: 'SRV_' + Date.now(),
         profile: activeProfile,
         answers: { ...answers },
         notes: document.getElementById('srv-notes').value.trim(),
-        x: +target.x.toFixed(2),
-        y: +target.y.toFixed(2),
-        z: +target.z.toFixed(2),
-        lat: wgs.lat,
-        lon: wgs.lon,
+        x: +px.toFixed(2),
+        y: +py.toFixed(2),
+        z: +pz.toFixed(2),
+        lat: +Number(wgs.lat).toFixed(6),
+        lon: +Number(wgs.lon).toFixed(6),
         team: state.teamFilter === 'ALL' ? 'A' : state.teamFilter,
         createdAt: new Date().toISOString(),
       });
@@ -1353,7 +1394,7 @@ function openSurveysDrawer(activeProfile = 'residente') {
 // Painel de Resumo / Indicadores Urbanísticos ao Vivo
 // ---------------------------------------------------------------------------
 function openMetricsDrawer() {
-  openDrawer('metrics', 'Resumo do levantamento', 'Totais calculados a partir dos registos', () => {
+  openDrawer('metrics', 'Resumo', 'Indicadores em curso', () => {
     const body = document.getElementById('drawer-body');
     const total = state.buildings.length;
     const entries = Object.entries(state.surveyData.buildings);
@@ -1452,19 +1493,24 @@ function setMode(mode) {
   else if (mode === 'urbanPoint') openUrbanPointDrawer(state.pendingPointPos);
 }
 
-function updateModeBanner() {
+function updateModeBanner(gpsNotice = null) {
   const banner = document.getElementById('mode-banner');
+  if (gpsNotice) {
+    banner.hidden = false;
+    banner.innerHTML = gpsNotice;
+    return;
+  }
   if (state.mode === 'inspect') {
     banner.hidden = true;
     return;
   }
   banner.hidden = false;
   if (state.mode === 'brush') {
-    banner.innerHTML = `Pincel: <strong>${BRUSH_PRESETS[state.activeBrushKey].label}</strong> — clique num edifício para aplicar.`;
+    banner.innerHTML = `Pincel: <strong>${BRUSH_PRESETS[state.activeBrushKey].label}</strong> — toque num edifício.`;
   } else if (state.mode === 'urbanPoint') {
-    banner.innerHTML = `<strong>+ Ponto urbano:</strong> clique no terreno ou via para registar largura, pavimento ou bloqueio.`;
+    banner.innerHTML = `<strong>+ Ponto:</strong> toque no terreno ou via 3D.`;
   } else if (state.mode === 'radius') {
-    banner.innerHTML = `<strong>Raio 200 m / 400 m:</strong> clique num edifício ou terreno para medir a isócrona pedonal.`;
+    banner.innerHTML = `<strong>Raio 200 m:</strong> toque num edifício ou terreno.`;
   }
 }
 
@@ -1478,7 +1524,7 @@ function updateLegend() {
 
 function updateTopStats() {
   const cnt = Object.keys(state.surveyData.buildings).length;
-  document.getElementById('top-progress').textContent = `${cnt} / ${state.buildings.length}`;
+  document.getElementById('top-progress').textContent = `${cnt}/${state.buildings.length}`;
 }
 
 function flyCameraTo(x, y, z, dist = 240) {
@@ -1490,9 +1536,17 @@ function flyCameraTo(x, y, z, dist = 240) {
 function setTheme(theme) {
   state.theme = theme;
   document.documentElement.setAttribute('data-theme', theme);
-  scene.background = new THREE.Color(theme === 'dark' ? '#0A0A0A' : '#F8F8F8');
+  const bgHex = theme === 'dark' ? '#0F1012' : '#EBEAE4';
+  scene.background = new THREE.Color(bgHex);
+  if (scene.fog) scene.fog.color.set(bgHex);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#151618' : '#F3F2EE');
   const tBtn = document.getElementById('btn-theme');
-  if (tBtn) tBtn.textContent = theme === 'dark' ? 'Claro' : 'Escuro';
+  if (tBtn) {
+    const lbl = theme === 'dark' ? 'Tema claro' : 'Tema escuro';
+    tBtn.setAttribute('aria-label', lbl);
+    tBtn.setAttribute('title', lbl);
+  }
   recolorAllBuildings();
   saveState();
 }
@@ -1822,32 +1876,153 @@ function bindUI() {
     camera.position.set(320, 95, 210);
     controls.update();
   });
-  const triggerGps = () => {
-    if (!navigator.geolocation) {
-      alert('GPS não disponível neste navegador.');
-      return;
+  // GPS Vivo para Android e iOS (watchPosition + orientação por bússola + fallback)
+  let gpsConeMesh = null;
+  let orientationBound = false;
+  let gpsCenteredOnce = false;
+
+  const updateGpsOrientation = (e) => {
+    let headingDeg = null;
+    if (typeof e.webkitCompassHeading === 'number' && Number.isFinite(e.webkitCompassHeading)) {
+      headingDeg = e.webkitCompassHeading; // iOS Safari
+    } else if (e.alpha != null && Number.isFinite(e.alpha)) {
+      headingDeg = (360 - e.alpha) % 360; // Android Chrome / absolute
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { x, z } = wgs84ToThree(pos.coords.latitude, pos.coords.longitude);
-        while (layers.gpsMarker.children.length) layers.gpsMarker.remove(layers.gpsMarker.children[0]);
-        const dot = new THREE.Mesh(
-          new THREE.CylinderGeometry(4, 4, 24, 16),
-          new THREE.MeshBasicMaterial({ color: '#1D5FBF' })
-        );
-        dot.position.set(x, 18, z);
-        layers.gpsMarker.add(dot);
+    if (headingDeg == null) return;
+    state.gpsHeading = headingDeg;
+    if (gpsConeMesh) {
+      gpsConeMesh.rotation.y = -(headingDeg * Math.PI) / 180;
+    }
+  };
+
+  const renderGpsMarker = (x, z, accM) => {
+    while (layers.gpsMarker.children.length) layers.gpsMarker.remove(layers.gpsMarker.children[0]);
+    const r = Math.min(80, Math.max(8, accM || 12));
+
+    const accRingGeo = new THREE.RingGeometry(Math.max(4, r - 0.8), r, 32);
+    accRingGeo.rotateX(-Math.PI / 2);
+    const accRing = new THREE.Mesh(
+      accRingGeo,
+      new THREE.MeshBasicMaterial({ color: '#2F5D8C', transparent: true, opacity: 0.4, side: THREE.DoubleSide })
+    );
+    accRing.position.set(x, 4.2, z);
+
+    const dot = new THREE.Mesh(
+      new THREE.CylinderGeometry(3.2, 3.2, 18, 16),
+      new THREE.MeshBasicMaterial({ color: '#2F5D8C' })
+    );
+    dot.position.set(x, 12, z);
+
+    // Cone de direcção da bússola (aponta Norte = -Z por omissão)
+    const coneShape = new THREE.Shape();
+    coneShape.moveTo(0, 0);
+    coneShape.lineTo(-9, 26);
+    coneShape.lineTo(9, 26);
+    coneShape.closePath();
+    const coneGeo = new THREE.ShapeGeometry(coneShape);
+    coneGeo.rotateX(Math.PI / 2);
+    gpsConeMesh = new THREE.Mesh(
+      coneGeo,
+      new THREE.MeshBasicMaterial({ color: '#2F5D8C', transparent: true, opacity: 0.28, side: THREE.DoubleSide })
+    );
+    gpsConeMesh.position.set(x, 4.4, z);
+    if (state.gpsHeading != null) gpsConeMesh.rotation.y = -(state.gpsHeading * Math.PI) / 180;
+
+    layers.gpsMarker.add(accRing, dot, gpsConeMesh);
+  };
+
+  const stopGps = () => {
+    if (state.gpsWatchId != null) {
+      navigator.geolocation.clearWatch(state.gpsWatchId);
+      state.gpsWatchId = null;
+    }
+    state.gpsActive = false;
+    state.lastGps = null;
+    gpsCenteredOnce = false;
+    while (layers.gpsMarker.children.length) layers.gpsMarker.remove(layers.gpsMarker.children[0]);
+    gpsConeMesh = null;
+    document.getElementById('cam-gps')?.classList.remove('is-gps-live');
+    updateModeBanner();
+  };
+
+  const handleGpsPosition = (pos) => {
+    const lat = pos.coords.latitude;
+    const lon = pos.coords.longitude;
+    const acc = Math.round(pos.coords.accuracy || 10);
+    const { x, z } = wgs84ToThree(lat, lon);
+    const inBounds = Math.abs(x) <= 2800 && Math.abs(z) <= 2800;
+    state.lastGps = { lat, lon, acc, x, z, inBounds };
+    if (typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading) && !orientationBound) {
+      state.gpsHeading = pos.coords.heading;
+    }
+
+    if (inBounds) {
+      renderGpsMarker(x, z, acc);
+      if (!gpsCenteredOnce) {
         flyCameraTo(x, 12, z, 150);
+        gpsCenteredOnce = true;
+      }
+      updateModeBanner(`<strong>GPS activo</strong> (±${acc} m) · toque de novo para desactivar.`);
+    } else {
+      updateModeBanner(`<strong>GPS ±${acc} m</strong> — fora de Macaneta (<span class="num">${lat.toFixed(4)}, ${lon.toFixed(4)}</span>).`);
+    }
+  };
+
+  const startWatch = (highAcc) => {
+    if (state.gpsWatchId != null) navigator.geolocation.clearWatch(state.gpsWatchId);
+    state.gpsWatchId = navigator.geolocation.watchPosition(
+      handleGpsPosition,
+      (err) => {
+        if (highAcc && (err.code === 2 || err.code === 3)) {
+          startWatch(false);
+          return;
+        }
+        const msg = err.code === 1
+          ? 'Permissão GPS negada — verifique Definições do browser.'
+          : 'Sinal GPS indisponível (aguarde ao ar livre).';
+        updateModeBanner(`<strong>GPS:</strong> ${msg}`);
+        document.getElementById('cam-gps')?.classList.remove('is-gps-live');
+        state.gpsActive = false;
       },
-      (err) => alert(`Erro ao obter GPS: ${err.message}`),
-      { enableHighAccuracy: true, timeout: 8000 }
+      { enableHighAccuracy: highAcc, maximumAge: 5000, timeout: highAcc ? 9000 : 12000 }
     );
   };
-  document.getElementById('cam-gps').addEventListener('click', triggerGps);
-  document.getElementById('btn-gps-mobile')?.addEventListener('click', () => {
-    document.getElementById('mobile-popover')?.hidePopover?.();
-    triggerGps();
-  });
+
+  const toggleGps = () => {
+    if (state.gpsActive) {
+      stopGps();
+      return;
+    }
+    if (!navigator.geolocation) {
+      updateModeBanner('<strong>GPS:</strong> geolocalização não suportada neste dispositivo.');
+      return;
+    }
+    state.gpsActive = true;
+    gpsCenteredOnce = false;
+    document.getElementById('cam-gps')?.classList.add('is-gps-live');
+    updateModeBanner('<strong>GPS:</strong> a localizar satélite…');
+
+    // Pedir permissão de bússola no iOS 13+ dentro do gesto de clique
+    if (!orientationBound && typeof DeviceOrientationEvent !== 'undefined') {
+      if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+        DeviceOrientationEvent.requestPermission()
+          .then((res) => {
+            if (res === 'granted') {
+              window.addEventListener('deviceorientation', updateGpsOrientation, true);
+              orientationBound = true;
+            }
+          })
+          .catch(() => {});
+      } else {
+        const evt = 'ondeviceorientationabsolute' in window ? 'deviceorientationabsolute' : 'deviceorientation';
+        window.addEventListener(evt, updateGpsOrientation, true);
+        orientationBound = true;
+      }
+    }
+    startWatch(true);
+  };
+
+  document.getElementById('cam-gps').addEventListener('click', toggleGps);
 
   // Modo de coloração
   document.getElementById('color-mode').addEventListener('change', (e) => {
@@ -1945,7 +2120,7 @@ function updateLabels() {
     if (a.kind === 'stopB' && !layers.routeB.visible) { a.el.style.display = 'none'; continue; }
     if (a.kind === 'equip') {
       const cb = document.querySelector('[data-layer="landmarks"]');
-      if ((cb && !cb.checked) || camDist > 1600) { a.el.style.display = 'none'; continue; }
+      if ((cb && !cb.checked) || camDist > 820) { a.el.style.display = 'none'; continue; }
     }
     tmpVec.copy(a.pos).project(camera);
     if (tmpVec.z > 1 || tmpVec.z < -1) {
