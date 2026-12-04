@@ -250,6 +250,8 @@ body {
 }
 .map-label.is-stop-a { color: var(--data-blue); }
 .map-label.is-stop-b { color: var(--data-red); }
+.map-label.is-wetland { color: #1F6575; font-weight: 600; }
+[data-theme="dark"] .map-label.is-wetland { color: #7DC2D6; }
 
 .loading-overlay {
   position: absolute;
@@ -706,6 +708,12 @@ dialog::backdrop {
   padding: 0;
 }
 
+.dim-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
 @media (max-width: 1180px) {
   .legend-inline { display: none; }
 }
@@ -722,4 +730,8 @@ dialog::backdrop {
     border-left: none;
     border-top: 1px solid var(--rule);
   }
+}
+
+@media (max-width: 380px) {
+  .topbar-left, .bottom-left, .bottom-right { gap: 4px; }
 }

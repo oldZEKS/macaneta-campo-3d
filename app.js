@@ -12,10 +12,11 @@ const SYNC_MIGRATION_KEY = 'macaneta_supa_migrated_v1';
 const state = {
   teamFilter: 'ALL',       // 'ALL' | 'A' | 'B'
   routeDrawerTeam: 'A',    // 'A' | 'B' (quando Equipa = ALL)
-  mode: 'inspect',         // 'inspect' | 'brush' | 'urbanPoint' | 'radius'
+  mode: 'inspect',         // 'inspect' | 'brush' | 'urbanPoint' | 'addBuilding' | 'radius'
   colorMode: 'progress',   // progress | use | typology | floors | exclusion | coast100 | albergo | team
   theme: 'light',
   selectedIdx: null,
+  selectedCustomId: null,
   drawerTab: null,         // 'building' | 'brush' | 'urbanPoint' | 'routes' | 'surveys' | 'metrics'
   activeBrushKey: 'hab_conv',
   pendingPointPos: null,   // { x, y, z, lat, lon }
@@ -30,6 +31,7 @@ const state = {
   shardCount: 0,
   ownShard: {
     buildings: {},
+    customBuildings: {},
     urbanPoints: [],
     surveys: [],
     doneStops: {},
@@ -44,9 +46,11 @@ const state = {
   buildings: [],
   landmarks: [],
   routes: null,
+  wetlands: [],
   // Dados persistidos de campo (visão fundida de todos os dispositivos)
   surveyData: {
     buildings: {},         // idx -> { ...campos, updatedAt, team }
+    customBuildings: {},   // cid -> { id, label, cx, cy, cz, lat, lon, widthM, lengthM, rotDeg, footprintM2, team, ...campos, updatedAt }
     urbanPoints: [],       // [{ id, category, widthM, surface, shade, conflict, notes, x, y, z, lat, lon, team, createdAt }]
     surveys: [],           // [{ id, profile, answers, notes, x, y, z, lat, lon, team, createdAt }]
     doneStops: {},         // stopId -> { done, updatedAt } | boolean
@@ -144,6 +148,19 @@ const BRUSH_PRESETS = {
       albergo: 'Alojamento Retrofit',
     },
   },
+  wc_ext: {
+    label: 'WC / Latrina Exterior · R/C · Bloco',
+    patch: {
+      uso: 'Sanitário/WC',
+      pisos: 1,
+      paredes: 'Bloco Aparente',
+      cobertura: 'Zinco/IBR',
+      estado: 'Razoável',
+      implantacao: 'Quintal (Lwanhe)',
+      vedacao: 'Aberto',
+      permeabilidade: 'Total',
+    },
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -172,6 +189,7 @@ const COLOR_SCHEMES = {
     ['Comércio', '#2F5D8C'],
     ['Equipamento', '#2D7A53'],
     ['Pesca', '#2A7A8C'],
+    ['WC / Latrina', '#5B7A8C'],
     ['Vazio/Ruína', '#6E6D66'],
     ['Pendente', '#DFDDD4'],
   ],
@@ -302,6 +320,7 @@ function loadSavedState() {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
         state.surveyData.buildings = parsed.buildings || {};
+        state.surveyData.customBuildings = parsed.customBuildings || {};
         state.surveyData.urbanPoints = Array.isArray(parsed.urbanPoints) ? parsed.urbanPoints : [];
         state.surveyData.surveys = Array.isArray(parsed.surveys) ? parsed.surveys : [];
         state.surveyData.doneStops = parsed.doneStops || {};
@@ -318,17 +337,12 @@ function loadSavedState() {
         state.syncDirty = Boolean(parsedShard.dirty);
         state.ownShard = {
           buildings: parsedShard.buildings || {},
+          customBuildings: parsedShard.customBuildings || {},
           urbanPoints: Array.isArray(parsedShard.urbanPoints) ? parsedShard.urbanPoints : [],
           surveys: Array.isArray(parsedShard.surveys) ? parsedShard.surveys : [],
           doneStops: parsedShard.doneStops || {},
         };
       }
-    } else {
-      // Migrar dados locais pré-existentes para o shard inicial deste dispositivo
-      const hasLegacy = Object.keys(state.surveyData.buildings).length > 0
-        || state.surveyData.urbanPoints.length > 0
-        || state.surveyData.surveys.length > 0
-        || Object.keys(state.surveyData.doneStops).length > 0;
     }
 
     // Re-marcar dados locais para envio único na migração para Supabase Postgres
@@ -337,6 +351,12 @@ function loadSavedState() {
         const own = state.ownShard.buildings[k];
         if (!own || String(rec?.updatedAt || '') > String(own?.updatedAt || '')) {
           state.ownShard.buildings[k] = rec;
+        }
+      }
+      for (const [cid, rec] of Object.entries(state.surveyData.customBuildings)) {
+        const own = state.ownShard.customBuildings[cid];
+        if (!own || String(rec?.updatedAt || '') > String(own?.updatedAt || '')) {
+          state.ownShard.customBuildings[cid] = rec;
         }
       }
       const seenP = new Set(state.ownShard.urbanPoints.map((p) => p.id));
@@ -349,6 +369,7 @@ function loadSavedState() {
         if (!own || norm.updatedAt > own.updatedAt) state.ownShard.doneStops[k] = norm;
       }
       const hasShardData = Object.keys(state.ownShard.buildings).length > 0
+        || Object.keys(state.ownShard.customBuildings).length > 0
         || state.ownShard.urbanPoints.length > 0
         || state.ownShard.surveys.length > 0
         || Object.keys(state.ownShard.doneStops).length > 0;
@@ -366,6 +387,7 @@ function saveState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       buildings: state.surveyData.buildings,
+      customBuildings: state.surveyData.customBuildings,
       urbanPoints: state.surveyData.urbanPoints,
       surveys: state.surveyData.surveys,
       doneStops: state.surveyData.doneStops,
@@ -473,6 +495,36 @@ function applyCloudMergedData(remoteData) {
     }
   }
 
+  if (remoteData.customBuildings && typeof remoteData.customBuildings === 'object') {
+    for (const [cid, rem] of Object.entries(remoteData.customBuildings)) {
+      if (!rem || typeof rem !== 'object') continue;
+      const own = state.ownShard.customBuildings?.[cid];
+      const remTs = String(rem.updatedAt || '');
+      const ownTs = String(own?.updatedAt || '');
+      if (own && ownTs > remTs) continue;
+
+      if (rem._deleted) {
+        if (state.surveyData.customBuildings[cid]) {
+          delete state.surveyData.customBuildings[cid];
+          if (state.selectedCustomId === cid) {
+            state.selectedCustomId = null;
+            updateSelectionBox(null);
+            if (state.drawerTab === 'building') closeDrawer();
+          }
+          changed = true;
+        }
+        continue;
+      }
+
+      const cur = state.surveyData.customBuildings[cid];
+      const curTs = String(cur?.updatedAt || '');
+      if (!cur || remTs > curTs) {
+        state.surveyData.customBuildings[cid] = rem;
+        changed = true;
+      }
+    }
+  }
+
   if (Array.isArray(remoteData.urbanPoints)) {
     const seenP = new Set(state.surveyData.urbanPoints.map((p) => p.id));
     for (const p of remoteData.urbanPoints) {
@@ -509,6 +561,7 @@ function applyCloudMergedData(remoteData) {
   if (changed) {
     saveState();
     applySavedBuildingHeights();
+    rebuildCustomBuildings3D();
     rebuildUrbanPinsAndSurveyMarkers();
     recolorAllBuildings();
     updateTopStats();
@@ -617,7 +670,9 @@ const layers = {
   walls: new THREE.Group(),
   trees: new THREE.Group(),
   water: new THREE.Group(),
+  wetlands: new THREE.Group(),
   buildings: new THREE.Group(),
+  customBuildings: new THREE.Group(),
   routeA: new THREE.Group(),
   routeB: new THREE.Group(),
   coast100: new THREE.Group(),
@@ -653,19 +708,21 @@ function sliceMeshGeometry(buffer, info) {
 
 async function initSceneData() {
   const statusEl = document.getElementById('loading-status');
-  const [meta, staticBuf, bldgsJson, bldgsBuf, landmarks, routes] = await Promise.all([
+  const [meta, staticBuf, bldgsJson, bldgsBuf, landmarks, routes, wetlands] = await Promise.all([
     fetch('./data/scene_meta.json').then((r) => r.json()),
     fetch('./data/scene_static.bin').then((r) => r.arrayBuffer()),
     fetch('./data/buildings.json').then((r) => r.json()),
     fetch('./data/buildings_mesh.bin').then((r) => r.arrayBuffer()),
     fetch('./data/landmarks.json').then((r) => r.json()),
     fetch('./data/routes.json').then((r) => r.json()),
+    fetch('./data/wetlands.json').then((r) => r.json()).catch(() => []),
   ]);
 
   state.meta = meta;
   state.buildings = bldgsJson.items;
   state.landmarks = landmarks;
   state.routes = routes;
+  state.wetlands = Array.isArray(wetlands) ? wetlands : [];
 
   statusEl.textContent = 'A construir terreno, vias, muros e vegetação…';
 
@@ -797,13 +854,15 @@ async function initSceneData() {
     }
   });
 
-  // Rotas A & B em 3D + Labels
+  // Rotas A & B em 3D + Labels + Áreas Molhadas
   buildRouteVisual(routes.A, layers.routeA, 'stopA');
   buildRouteVisual(routes.B, layers.routeB, 'stopB');
   buildLandmarkLabels(landmarks);
+  buildWetlandsVisual(state.wetlands);
 
-  // Aplicar dados gravados (alturas + pins + cores)
+  // Aplicar dados gravados (alturas + edifícios adicionados + pins + cores)
   applySavedBuildingHeights();
+  rebuildCustomBuildings3D();
   rebuildUrbanPinsAndSurveyMarkers();
   recolorAllBuildings();
   updateLegend();
@@ -853,6 +912,66 @@ function buildLandmarkLabels(landmarks) {
   });
 }
 
+function buildWetlandsVisual(wetlands) {
+  while (layers.wetlands.children.length) layers.wetlands.remove(layers.wetlands.children[0]);
+  const labelsContainer = document.getElementById('labels-layer');
+  for (let i = labelAnchors.length - 1; i >= 0; i--) {
+    if (labelAnchors[i].kind === 'wetland') {
+      labelAnchors[i].el.remove();
+      labelAnchors.splice(i, 1);
+    }
+  }
+
+  wetlands.forEach((wl) => {
+    const poly = wl.polygonXZ || [];
+    if (poly.length < 3) return;
+    const waterY = wl.waterLevelY ?? 4.95;
+
+    // Forma XZ: rotateX(-PI/2) mapeia (u, v, 0) para (u, 0, -v)
+    const shape = new THREE.Shape();
+    shape.moveTo(poly[0][0], -poly[0][1]);
+    for (let i = 1; i < poly.length; i++) {
+      shape.lineTo(poly[i][0], -poly[i][1]);
+    }
+    shape.closePath();
+
+    const fillGeo = new THREE.ShapeGeometry(shape);
+    fillGeo.rotateX(-Math.PI / 2);
+    const fillMesh = new THREE.Mesh(
+      fillGeo,
+      new THREE.MeshStandardMaterial({
+        color: '#3B8EA5',
+        transparent: true,
+        opacity: 0.46,
+        roughness: 0.25,
+        metalness: 0.06,
+        side: THREE.DoubleSide,
+      })
+    );
+    fillMesh.position.y = waterY;
+    layers.wetlands.add(fillMesh);
+
+    const pts = poly.map(([x, z]) => new THREE.Vector3(x, waterY + 0.18, z));
+    const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    layers.wetlands.add(new THREE.LineLoop(
+      lineGeo,
+      new THREE.LineBasicMaterial({ color: '#1F6575' })
+    ));
+
+    if (wl.name && wl.centroid) {
+      const el = document.createElement('div');
+      el.className = 'map-label is-wetland';
+      el.textContent = wl.name;
+      labelsContainer.appendChild(el);
+      labelAnchors.push({
+        el,
+        pos: new THREE.Vector3(wl.centroid[0], waterY + 1.5, wl.centroid[2]),
+        kind: 'wetland',
+      });
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Cores & Alturas Dinâmicas dos 997 Edifícios
 // ---------------------------------------------------------------------------
@@ -860,16 +979,15 @@ function getBuildingRecord(idx) {
   return state.surveyData.buildings[String(idx)] || null;
 }
 
-function getBuildingDisplayColor(b) {
-  const rec = getBuildingRecord(b.idx);
-  const dimByTeam = state.teamFilter !== 'ALL' && b.team !== state.teamFilter;
+function resolveBuildingColor(rec, props, isSelected) {
+  const dimByTeam = state.teamFilter !== 'ALL' && props.team !== state.teamFilter;
   let hex = '#DFDDD4';
 
   switch (state.colorMode) {
     case 'progress':
       if (rec) hex = '#B81D24';
-      else if (b.isEquip) hex = '#2F5D8C';
-      else hex = b.team === 'A' ? '#DFDDD4' : '#E8E6DE';
+      else if (props.isEquip) hex = '#2F5D8C';
+      else hex = props.team === 'A' ? '#DFDDD4' : '#E8E6DE';
       break;
     case 'use': {
       const map = {
@@ -878,9 +996,10 @@ function getBuildingDisplayColor(b) {
         'Comércio/Barraca': '#2F5D8C',
         'Equipamento': '#2D7A53',
         'Apoio Pesca': '#2A7A8C',
+        'Sanitário/WC': '#5B7A8C',
         'Vazio/Ruína': '#6E6D66',
       };
-      hex = rec?.uso ? (map[rec.uso] || '#DFDDD4') : (b.isEquip ? '#2D7A53' : '#DFDDD4');
+      hex = rec?.uso ? (map[rec.uso] || '#DFDDD4') : (props.isEquip ? '#2D7A53' : '#DFDDD4');
       break;
     }
     case 'typology': {
@@ -911,8 +1030,8 @@ function getBuildingDisplayColor(b) {
       break;
     }
     case 'coast100':
-      if (b.in100mZone) hex = '#B81D24';
-      else if (b.distCoastM <= 250) hex = '#C88A2E';
+      if (props.in100mZone) hex = '#B81D24';
+      else if (props.distCoastM <= 250) hex = '#C88A2E';
       else hex = '#DFDDD4';
       break;
     case 'albergo': {
@@ -926,12 +1045,12 @@ function getBuildingDisplayColor(b) {
       break;
     }
     case 'team':
-      hex = b.team === 'A' ? '#2F5D8C' : '#B81D24';
+      hex = props.team === 'A' ? '#2F5D8C' : '#B81D24';
       break;
   }
 
   const col = new THREE.Color(hex);
-  if (state.selectedIdx === b.idx) {
+  if (isSelected) {
     col.lerp(new THREE.Color('#161614'), 0.28);
   } else if (dimByTeam) {
     col.lerp(new THREE.Color(state.theme === 'dark' ? '#1C1E22' : '#EBEAE4'), 0.72);
@@ -939,18 +1058,100 @@ function getBuildingDisplayColor(b) {
   return col;
 }
 
+function getBuildingDisplayColor(b) {
+  return resolveBuildingColor(getBuildingRecord(b.idx), b, state.selectedIdx === b.idx);
+}
+
 function recolorAllBuildings() {
-  if (!buildingsGeo) return;
-  const colAttr = buildingsGeo.getAttribute('color');
-  for (let i = 0; i < state.buildings.length; i++) {
-    const b = state.buildings[i];
-    const c = getBuildingDisplayColor(b);
-    const end = b.vertStart + b.vertCount;
-    for (let v = b.vertStart; v < end; v++) {
-      colAttr.setXYZ(v, c.r, c.g, c.b);
+  if (buildingsGeo) {
+    const colAttr = buildingsGeo.getAttribute('color');
+    for (let i = 0; i < state.buildings.length; i++) {
+      const b = state.buildings[i];
+      const c = getBuildingDisplayColor(b);
+      const end = b.vertStart + b.vertCount;
+      for (let v = b.vertStart; v < end; v++) {
+        colAttr.setXYZ(v, c.r, c.g, c.b);
+      }
     }
+    colAttr.needsUpdate = true;
   }
-  colAttr.needsUpdate = true;
+  layers.customBuildings.children.forEach((mesh) => {
+    const cb = state.surveyData.customBuildings[mesh.userData.customId];
+    if (!cb || cb._deleted || !mesh.material) return;
+    mesh.material.color.copy(resolveBuildingColor(cb, {
+      team: cb.team || 'A',
+      isEquip: cb.uso === 'Equipamento',
+      distCoastM: cb.distCoastM ?? 500,
+      in100mZone: Boolean(cb.in100mZone),
+    }, state.selectedCustomId === cb.id));
+  });
+}
+
+function getCustomBuildingRingLocal(cb) {
+  const hw = Math.max(0.5, Number(cb.widthM || 6)) / 2;
+  const hl = Math.max(0.5, Number(cb.lengthM || 5)) / 2;
+  const rad = ((Number(cb.rotDeg) || 0) * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const localCorners = [[-hw, -hl], [hw, -hl], [hw, hl], [-hw, hl]];
+  return localCorners.map(([dx, dz]) => {
+    const wx = cb.cx + dx * cosA + dz * sinA;
+    const wz = cb.cz - dx * sinA + dz * cosA;
+    return [wx, -wz];
+  });
+}
+
+function updateSelectionBoxForCustom(cb) {
+  if (selectBoxHelper) {
+    scene.remove(selectBoxHelper);
+    selectBoxHelper.geometry.dispose();
+    selectBoxHelper = null;
+  }
+  if (!cb) return;
+  const ring = getCustomBuildingRingLocal(cb);
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  ring.forEach(([lx, ly]) => {
+    const tx = lx, tz = -ly;
+    if (tx < minX) minX = tx;
+    if (tx > maxX) maxX = tx;
+    if (tz < minZ) minZ = tz;
+    if (tz > maxZ) maxZ = tz;
+  });
+  const h = Math.max(2.6, (Number(cb.pisos) || 1) * 3.2);
+  const box = new THREE.Box3(
+    new THREE.Vector3(minX - 0.6, cb.cy, minZ - 0.6),
+    new THREE.Vector3(maxX + 0.6, cb.cy + h + 0.6, maxZ + 0.6)
+  );
+  selectBoxHelper = new THREE.Box3Helper(box, '#141413');
+  scene.add(selectBoxHelper);
+}
+
+function rebuildCustomBuildings3D() {
+  while (layers.customBuildings.children.length) {
+    const m = layers.customBuildings.children[0];
+    layers.customBuildings.remove(m);
+    m.geometry?.dispose?.();
+    m.material?.dispose?.();
+  }
+  Object.entries(state.surveyData.customBuildings || {}).forEach(([cid, cb]) => {
+    if (!cb || cb._deleted) return;
+    const w = Math.max(1, Number(cb.widthM) || 6);
+    const l = Math.max(1, Number(cb.lengthM) || 5);
+    const h = Math.max(2.6, (Number(cb.pisos) || 1) * 3.2);
+    const geo = new THREE.BoxGeometry(w, h, l);
+    const col = resolveBuildingColor(cb, {
+      team: cb.team || 'A',
+      isEquip: cb.uso === 'Equipamento',
+      distCoastM: cb.distCoastM ?? 500,
+      in100mZone: Boolean(cb.in100mZone),
+    }, state.selectedCustomId === cid);
+    const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.78, metalness: 0.04 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(cb.cx, cb.cy + h / 2, cb.cz);
+    mesh.rotation.y = ((Number(cb.rotDeg) || 0) * Math.PI) / 180;
+    mesh.userData = { customId: cid };
+    layers.customBuildings.add(mesh);
+  });
 }
 
 function updateBuildingHeight3D(idx, pisos) {
@@ -1101,7 +1302,155 @@ function showRadiusRings(cx, cy, cz) {
 // ---------------------------------------------------------------------------
 // Ficha Urbanística do Edifício (2 Camadas + Auto-Save Instantâneo)
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Ficha Urbanística Partilhada (Edifícios Existentes + Casas Adicionadas)
+// ---------------------------------------------------------------------------
+function makeRenderOpts(draft) {
+  return (key, options, multi = false) => `
+    <div class="opt-row" data-field="${key}" data-multi="${multi ? '1' : '0'}">
+      ${options.map((opt) => {
+        const val = typeof opt === 'object' ? opt.v : opt;
+        const lbl = typeof opt === 'object' ? opt.l : opt;
+        const active = multi ? draft[key].includes(val) : String(draft[key]) === String(val);
+        const cls = active ? (multi ? 'is-selected-multi' : 'is-selected') : '';
+        return `<button type="button" class="opt-btn ${cls}" data-val="${val}">${lbl}</button>`;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderUrbanParamsFields(draft) {
+  const renderOpts = makeRenderOpts(draft);
+  return `
+    <div class="field-line">
+      <span class="field-label">Uso principal</span>
+      ${renderOpts('uso', [
+        { v: 'Habitacional', l: 'Habitação' },
+        { v: 'Turístico/Lodge', l: 'Turismo' },
+        { v: 'Comércio/Barraca', l: 'Comércio' },
+        { v: 'Equipamento', l: 'Equipamento' },
+        { v: 'Apoio Pesca', l: 'Pesca' },
+        { v: 'Sanitário/WC', l: 'WC / Latrina' },
+        { v: 'Vazio/Ruína', l: 'Vazio/Ruína' },
+      ])}
+    </div>
+
+    <div class="field-line">
+      <span class="field-label">Pisos</span>
+      ${renderOpts('pisos', [{ v: 1, l: 'R/C' }, { v: 2, l: 'R/C+1' }, { v: 3, l: 'R/C+2' }, { v: 4, l: 'R/C+3+' }])}
+    </div>
+
+    <div class="field-line">
+      <span class="field-label">Paredes</span>
+      ${renderOpts('paredes', [
+        { v: 'Caniço/Estacas', l: 'Caniço' },
+        { v: 'Bloco Aparente', l: 'Bloco ap.' },
+        { v: 'Bloco Rebocado', l: 'Bloco reb.' },
+        { v: 'Madeira/Deck', l: 'Madeira' },
+        { v: 'Misto', l: 'Misto' },
+      ])}
+    </div>
+
+    <div class="field-line">
+      <span class="field-label">Cobertura e conservação</span>
+      ${renderOpts('cobertura', [
+        { v: 'Zinco/IBR', l: 'Zinco' },
+        { v: 'Macuti/Palha', l: 'Macuti' },
+        { v: 'Laje Betão', l: 'Laje' },
+        { v: 'Telha', l: 'Telha' },
+        { v: 'Sem cobertura', l: 'Sem cobertura' },
+      ])}
+      ${renderOpts('estado', ['Bom', 'Razoável', 'Precário', { v: 'Em Obra', l: 'Em obra' }, { v: 'Ruína/Devoluto', l: 'Devoluto' }])}
+    </div>
+
+    <div class="field-line">
+      <span class="field-label">Permeabilidade / acesso</span>
+      ${renderOpts('permeabilidade', [
+        { v: 'Total', l: 'Aberto' },
+        { v: 'Semi-permeável', l: 'Semi-permeável' },
+        { v: 'Opaco (Recinto)', l: 'Recinto murado' },
+      ])}
+    </div>
+
+    <details class="detail-block">
+      <summary>Implantação, exclusão e posse</summary>
+      <div class="detail-inner">
+        <div class="field-line">
+          <span class="field-label">Implantação e afastamento</span>
+          ${renderOpts('implantacao', ['Isolada', 'Quintal (Lwanhe)', { v: 'Banda/Geminada', l: 'Banda' }])}
+          ${renderOpts('afastamento', ['0–2 m', '2–5 m', '> 5 m'])}
+        </div>
+        <div class="field-line">
+          <span class="field-label">Vedação física</span>
+          ${renderOpts('vedacao', ['Aberto', { v: 'Cerca Viva/Estacas', l: 'Cerca viva' }, 'Rede/Arame', { v: 'Muro Baixo', l: 'Muro baixo' }, { v: 'Muro Cego (>1.8m)', l: 'Muro cego >1.8m' }])}
+        </div>
+        <div class="field-line">
+          <span class="field-label">Meios de exclusão observados</span>
+          ${renderOpts('exclusao', ['Portaria/Guarda', { v: 'Placa DUAT/Privado', l: 'Placa DUAT' }, 'Preço/Cobrança', 'Bloqueio Praia/Rio', 'Exclusão Social'], true)}
+        </div>
+        <div class="field-line">
+          <span class="field-label">Titularidade / feixe de direitos</span>
+          ${renderOpts('titularidade', ['Família/Costumeiro', 'Privado Local', 'Investidor Externo', 'Público/Comunitário', 'Litígio'])}
+        </div>
+      </div>
+    </details>
+
+    <details class="detail-block">
+      <summary>Infraestruturas, Albergo Diffuso e notas</summary>
+      <div class="detail-inner">
+        <div class="field-line">
+          <span class="field-label">Infraestruturas e conforto</span>
+          ${renderOpts('infra', ['EDM', 'Solar', 'Gerador', { v: 'Furo Próprio', l: 'Furo' }, 'Rede/Fontanário', { v: 'Sombra Arbórea', l: 'Sombra' }], true)}
+        </div>
+        <div class="field-line">
+          <span class="field-label">Papel Albergo Diffuso</span>
+          ${renderOpts('albergo', ['Nenhum', 'Unidade Central', 'Alojamento Retrofit', 'Nó Comunitário', 'Espaço Público'])}
+        </div>
+        <div class="field-line">
+          <label class="field-label" for="bldg-notes">Notas de campo</label>
+          <textarea id="bldg-notes" class="textarea-line" placeholder="Observações, conflitos, dimensões reais…">${draft.notas}</textarea>
+        </div>
+      </div>
+    </details>
+  `;
+}
+
+function bindUrbanParamsFields(body, draft, { onCommit, onFloors }) {
+  body.querySelectorAll('.opt-row').forEach((wrap) => {
+    const field = wrap.dataset.field;
+    const multi = wrap.dataset.multi === '1';
+    wrap.addEventListener('click', (e) => {
+      const btn = e.target.closest('.opt-btn');
+      if (!btn) return;
+      const val = field === 'pisos' ? Number(btn.dataset.val) : btn.dataset.val;
+      if (multi) {
+        const i = draft[field].indexOf(val);
+        if (i >= 0) {
+          draft[field].splice(i, 1);
+          btn.classList.remove('is-selected-multi');
+        } else {
+          draft[field].push(val);
+          btn.classList.add('is-selected-multi');
+        }
+      } else {
+        draft[field] = val;
+        wrap.querySelectorAll('.opt-btn').forEach((c) => c.classList.remove('is-selected'));
+        btn.classList.add('is-selected');
+        if (field === 'pisos' && onFloors) onFloors(val);
+      }
+      onCommit();
+    });
+  });
+
+  let notesTimer = null;
+  document.getElementById('bldg-notes')?.addEventListener('input', () => {
+    clearTimeout(notesTimer);
+    notesTimer = setTimeout(onCommit, 350);
+  });
+}
+
 function selectBuilding(idx, openForm = true) {
+  state.selectedCustomId = null;
   state.selectedIdx = idx;
   const b = state.buildings[idx];
   updateSelectionBox(b);
@@ -1134,18 +1483,6 @@ function selectBuilding(idx, openForm = true) {
       notas: rec.notas || '',
     };
 
-    const renderOpts = (key, options, multi = false) => `
-      <div class="opt-row" data-field="${key}" data-multi="${multi ? '1' : '0'}">
-        ${options.map((opt) => {
-          const val = typeof opt === 'object' ? opt.v : opt;
-          const lbl = typeof opt === 'object' ? opt.l : opt;
-          const active = multi ? draft[key].includes(val) : String(draft[key]) === String(val);
-          const cls = active ? (multi ? 'is-selected-multi' : 'is-selected') : '';
-          return `<button type="button" class="opt-btn ${cls}" data-val="${val}">${lbl}</button>`;
-        }).join('')}
-      </div>
-    `;
-
     const stampTxt = rec.updatedAt
       ? `Guardado às ${new Date(rec.updatedAt).toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' })}`
       : 'Por mapear (grava ao tocar)';
@@ -1156,147 +1493,29 @@ function selectBuilding(idx, openForm = true) {
         <span class="muted-note num">${b.parcelId ? `Lote #${b.parcelId} (${b.parcelAreaM2} m²)` : `Rio ${b.distRiverM} m`}</span>
         <span class="save-stamp" id="bldg-save-stamp">${stampTxt}</span>
       </div>
-
-      <div class="field-line">
-        <span class="field-label">Uso principal</span>
-        ${renderOpts('uso', [
-          { v: 'Habitacional', l: 'Habitação' },
-          { v: 'Turístico/Lodge', l: 'Turismo' },
-          { v: 'Comércio/Barraca', l: 'Comércio' },
-          { v: 'Equipamento', l: 'Equipamento' },
-          { v: 'Apoio Pesca', l: 'Pesca' },
-          { v: 'Vazio/Ruína', l: 'Vazio/Ruína' },
-        ])}
-      </div>
-
-      <div class="field-line">
-        <span class="field-label">Pisos</span>
-        ${renderOpts('pisos', [{ v: 1, l: 'R/C' }, { v: 2, l: 'R/C+1' }, { v: 3, l: 'R/C+2' }, { v: 4, l: 'R/C+3+' }])}
-      </div>
-
-      <div class="field-line">
-        <span class="field-label">Paredes</span>
-        ${renderOpts('paredes', [
-          { v: 'Caniço/Estacas', l: 'Caniço' },
-          { v: 'Bloco Aparente', l: 'Bloco ap.' },
-          { v: 'Bloco Rebocado', l: 'Bloco reb.' },
-          { v: 'Madeira/Deck', l: 'Madeira' },
-          { v: 'Misto', l: 'Misto' },
-        ])}
-      </div>
-
-      <div class="field-line">
-        <span class="field-label">Cobertura e conservação</span>
-        ${renderOpts('cobertura', [
-          { v: 'Zinco/IBR', l: 'Zinco' },
-          { v: 'Macuti/Palha', l: 'Macuti' },
-          { v: 'Laje Betão', l: 'Laje' },
-          { v: 'Telha', l: 'Telha' },
-        ])}
-        ${renderOpts('estado', ['Bom', 'Razoável', 'Precário', { v: 'Em Obra', l: 'Em obra' }, { v: 'Ruína/Devoluto', l: 'Devoluto' }])}
-      </div>
-
-      <div class="field-line">
-        <span class="field-label">Permeabilidade / acesso</span>
-        ${renderOpts('permeabilidade', [
-          { v: 'Total', l: 'Aberto' },
-          { v: 'Semi-permeável', l: 'Semi-permeável' },
-          { v: 'Opaco (Recinto)', l: 'Recinto murado' },
-        ])}
-      </div>
-
-      <details class="detail-block">
-        <summary>Implantação, exclusão e posse</summary>
-        <div class="detail-inner">
-          <div class="field-line">
-            <span class="field-label">Implantação e afastamento</span>
-            ${renderOpts('implantacao', ['Isolada', 'Quintal (Lwanhe)', { v: 'Banda/Geminada', l: 'Banda' }])}
-            ${renderOpts('afastamento', ['0–2 m', '2–5 m', '> 5 m'])}
-          </div>
-          <div class="field-line">
-            <span class="field-label">Vedação física</span>
-            ${renderOpts('vedacao', ['Aberto', { v: 'Cerca Viva/Estacas', l: 'Cerca viva' }, 'Rede/Arame', { v: 'Muro Baixo', l: 'Muro baixo' }, { v: 'Muro Cego (>1.8m)', l: 'Muro cego >1.8m' }])}
-          </div>
-          <div class="field-line">
-            <span class="field-label">Meios de exclusão observados</span>
-            ${renderOpts('exclusao', ['Portaria/Guarda', { v: 'Placa DUAT/Privado', l: 'Placa DUAT' }, 'Preço/Cobrança', 'Bloqueio Praia/Rio', 'Exclusão Social'], true)}
-          </div>
-          <div class="field-line">
-            <span class="field-label">Titularidade / feixe de direitos</span>
-            ${renderOpts('titularidade', ['Família/Costumeiro', 'Privado Local', 'Investidor Externo', 'Público/Comunitário', 'Litígio'])}
-          </div>
-        </div>
-      </details>
-
-      <details class="detail-block">
-        <summary>Infraestruturas, Albergo Diffuso e notas</summary>
-        <div class="detail-inner">
-          <div class="field-line">
-            <span class="field-label">Infraestruturas e conforto</span>
-            ${renderOpts('infra', ['EDM', 'Solar', 'Gerador', { v: 'Furo Próprio', l: 'Furo' }, 'Rede/Fontanário', { v: 'Sombra Arbórea', l: 'Sombra' }], true)}
-          </div>
-          <div class="field-line">
-            <span class="field-label">Papel Albergo Diffuso</span>
-            ${renderOpts('albergo', ['Nenhum', 'Unidade Central', 'Alojamento Retrofit', 'Nó Comunitário', 'Espaço Público'])}
-          </div>
-          <div class="field-line">
-            <label class="field-label" for="bldg-notes">Notas de campo</label>
-            <textarea id="bldg-notes" class="textarea-line" placeholder="Observações, conflitos, anexos no quintal…">${draft.notas}</textarea>
-          </div>
-        </div>
-      </details>
-
+      ${renderUrbanParamsFields(draft)}
       <div class="drawer-foot">
         <button type="button" class="text-tab" id="btn-bldg-radius" title="Medir raio 200 m">${ICONS.radius} Raio 200 m</button>
         <button type="button" class="text-tab" id="btn-bldg-undo" title="Desfazer última edição" ${state.undoStack.length ? '' : 'disabled'}>${ICONS.undo} Desfazer</button>
       </div>
     `;
 
-    const autoCommit = () => {
-      draft.notas = document.getElementById('bldg-notes').value.trim();
-      saveBuildingRecord(idx, draft);
-      const stampEl = document.getElementById('bldg-save-stamp');
-      if (stampEl) {
-        stampEl.textContent = `Guardado às ${new Date().toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' })}`;
-      }
-      const undoBtn = document.getElementById('btn-bldg-undo');
-      if (undoBtn) undoBtn.disabled = state.undoStack.length === 0;
-    };
-
-    body.querySelectorAll('.opt-row').forEach((wrap) => {
-      const field = wrap.dataset.field;
-      const multi = wrap.dataset.multi === '1';
-      wrap.addEventListener('click', (e) => {
-        const btn = e.target.closest('.opt-btn');
-        if (!btn) return;
-        const val = field === 'pisos' ? Number(btn.dataset.val) : btn.dataset.val;
-        if (multi) {
-          const i = draft[field].indexOf(val);
-          if (i >= 0) {
-            draft[field].splice(i, 1);
-            btn.classList.remove('is-selected-multi');
-          } else {
-            draft[field].push(val);
-            btn.classList.add('is-selected-multi');
-          }
-        } else {
-          draft[field] = val;
-          wrap.querySelectorAll('.opt-btn').forEach((c) => c.classList.remove('is-selected'));
-          btn.classList.add('is-selected');
-          if (field === 'pisos') {
-            updateBuildingHeight3D(idx, val);
-            const liveCas = document.getElementById('live-cas');
-            if (liveCas && cos != null) liveCas.textContent = (cos * val).toFixed(3);
-          }
+    bindUrbanParamsFields(body, draft, {
+      onCommit: () => {
+        draft.notas = document.getElementById('bldg-notes').value.trim();
+        saveBuildingRecord(idx, draft);
+        const stampEl = document.getElementById('bldg-save-stamp');
+        if (stampEl) {
+          stampEl.textContent = `Guardado às ${new Date().toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' })}`;
         }
-        autoCommit();
-      });
-    });
-
-    let notesTimer = null;
-    document.getElementById('bldg-notes').addEventListener('input', () => {
-      clearTimeout(notesTimer);
-      notesTimer = setTimeout(autoCommit, 350);
+        const undoBtn = document.getElementById('btn-bldg-undo');
+        if (undoBtn) undoBtn.disabled = state.undoStack.length === 0;
+      },
+      onFloors: (val) => {
+        updateBuildingHeight3D(idx, val);
+        const liveCas = document.getElementById('live-cas');
+        if (liveCas && cos != null) liveCas.textContent = (cos * val).toFixed(3);
+      },
     });
 
     document.getElementById('btn-bldg-radius').addEventListener('click', () => {
@@ -1305,6 +1524,195 @@ function selectBuilding(idx, openForm = true) {
 
     document.getElementById('btn-bldg-undo').addEventListener('click', () => {
       if (undoLastBuildingEdit()) selectBuilding(idx, true);
+    });
+  });
+}
+
+function estimateCoastAndRiver(x, z) {
+  let best = null, bestD = Infinity;
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    const d = Math.hypot(b.cx - x, b.cz - z);
+    if (d < bestD) { bestD = d; best = b; }
+  }
+  const distCoastM = best ? Math.max(0, Math.round(best.distCoastM)) : 500;
+  const distRiverM = best ? Math.max(0, Math.round(best.distRiverM)) : 500;
+  return { distCoastM, distRiverM, in100mZone: distCoastM <= 100 };
+}
+
+function createCustomBuildingAt(x, y, z) {
+  const existing = Object.keys(state.surveyData.customBuildings || {}).length;
+  const cid = 'CB_' + state.clientId + '_' + Date.now();
+  const label = 'N' + String(existing + 1).padStart(3, '0');
+  const wgs = threeToWgs84(x, z);
+  const env = estimateCoastAndRiver(x, z);
+  const cb = {
+    id: cid,
+    label,
+    cx: +x.toFixed(2),
+    cy: +y.toFixed(2),
+    cz: +z.toFixed(2),
+    lat: wgs.lat,
+    lon: wgs.lon,
+    widthM: 6,
+    lengthM: 5,
+    rotDeg: 0,
+    footprintM2: 30,
+    team: state.teamFilter === 'ALL' ? 'A' : state.teamFilter,
+    distCoastM: env.distCoastM,
+    distRiverM: env.distRiverM,
+    in100mZone: env.in100mZone,
+    uso: 'Habitacional',
+    pisos: 1,
+    paredes: '',
+    cobertura: '',
+    estado: '',
+    implantacao: '',
+    afastamento: '',
+    vedacao: '',
+    permeabilidade: '',
+    exclusao: [],
+    titularidade: '',
+    infra: [],
+    albergo: 'Nenhum',
+    notas: '',
+    updatedAt: new Date().toISOString(),
+  };
+  state.surveyData.customBuildings[cid] = cb;
+  state.ownShard.customBuildings[cid] = cb;
+  saveState();
+  markShardMutated();
+  rebuildCustomBuildings3D();
+  updateTopStats();
+  selectCustomBuilding(cid, true);
+}
+
+function saveCustomBuildingPatch(cid, patch) {
+  const cur = state.surveyData.customBuildings[cid];
+  if (!cur) return null;
+  const updated = {
+    ...cur,
+    ...patch,
+    team: state.teamFilter === 'ALL' ? (cur.team || 'A') : state.teamFilter,
+    updatedAt: new Date().toISOString(),
+  };
+  updated.footprintM2 = +(Math.max(1, Number(updated.widthM) || 6) * Math.max(1, Number(updated.lengthM) || 5)).toFixed(1);
+  state.surveyData.customBuildings[cid] = updated;
+  state.ownShard.customBuildings[cid] = updated;
+  saveState();
+  markShardMutated();
+  rebuildCustomBuildings3D();
+  if (state.selectedCustomId === cid) updateSelectionBoxForCustom(updated);
+  updateTopStats();
+  return updated;
+}
+
+function selectCustomBuilding(cid, openForm = true) {
+  const cb = state.surveyData.customBuildings[cid];
+  if (!cb || cb._deleted) return;
+  state.selectedIdx = null;
+  state.selectedCustomId = cid;
+  updateSelectionBoxForCustom(cb);
+  recolorAllBuildings();
+
+  if (!openForm) return;
+  const subText = `<span id="cb-area">${cb.footprintM2}</span> m² · Adicionada em campo · Eq. ${cb.team}`;
+  openDrawer('building', `${cb.label} · Nova construção`, subText, () => {
+    const body = document.getElementById('drawer-body');
+    const draft = {
+      uso: cb.uso || '',
+      pisos: cb.pisos || 1,
+      paredes: cb.paredes || '',
+      cobertura: cb.cobertura || '',
+      estado: cb.estado || '',
+      implantacao: cb.implantacao || '',
+      afastamento: cb.afastamento || '',
+      vedacao: cb.vedacao || '',
+      permeabilidade: cb.permeabilidade || '',
+      exclusao: Array.isArray(cb.exclusao) ? [...cb.exclusao] : [],
+      titularidade: cb.titularidade || '',
+      infra: Array.isArray(cb.infra) ? [...cb.infra] : [],
+      albergo: cb.albergo || 'Nenhum',
+      notas: cb.notas || '',
+    };
+
+    const stampTxt = `Guardado às ${new Date(cb.updatedAt).toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' })}`;
+
+    body.innerHTML = `
+      <div class="field-line" style="flex-direction:row;justify-content:space-between;align-items:center;">
+        <span class="muted-note num">${cb.lat}, ${cb.lon}</span>
+        <span class="save-stamp" id="bldg-save-stamp">${stampTxt}</span>
+      </div>
+
+      <div class="field-line">
+        <span class="field-label">Dimensões (ajustável depois)</span>
+        <div class="opt-row">
+          <button type="button" class="opt-btn" data-dim="2,2">WC 2×2</button>
+          <button type="button" class="opt-btn" data-dim="4,3">Anexo 4×3</button>
+          <button type="button" class="opt-btn" data-dim="6,5">Casa 6×5</button>
+          <button type="button" class="opt-btn" data-dim="10,7">Grande 10×7</button>
+        </div>
+        <div class="dim-grid">
+          <label class="field-label">Larg. (m)<input id="cb-w" type="number" step="0.5" min="1" class="input-line num" value="${cb.widthM || 6}" /></label>
+          <label class="field-label">Comp. (m)<input id="cb-l" type="number" step="0.5" min="1" class="input-line num" value="${cb.lengthM || 5}" /></label>
+          <label class="field-label">Rot. (°)<input id="cb-rot" type="number" step="5" min="-180" max="180" class="input-line num" value="${cb.rotDeg || 0}" /></label>
+        </div>
+      </div>
+
+      ${renderUrbanParamsFields(draft)}
+
+      <div class="drawer-foot">
+        <button type="button" class="text-tab" id="btn-bldg-radius" title="Medir raio 200 m">${ICONS.radius} Raio 200 m</button>
+        <button type="button" class="text-danger-btn" id="btn-cb-delete">Remover casa</button>
+      </div>
+    `;
+
+    const commitCustom = () => {
+      draft.notas = document.getElementById('bldg-notes').value.trim();
+      const wVal = Math.max(1, Number(document.getElementById('cb-w').value) || 6);
+      const lVal = Math.max(1, Number(document.getElementById('cb-l').value) || 5);
+      const rVal = Number(document.getElementById('cb-rot').value) || 0;
+      const saved = saveCustomBuildingPatch(cid, {
+        ...draft,
+        widthM: wVal,
+        lengthM: lVal,
+        rotDeg: rVal,
+      });
+      const areaEl = document.getElementById('cb-area');
+      if (areaEl && saved) areaEl.textContent = saved.footprintM2;
+      const stampEl = document.getElementById('bldg-save-stamp');
+      if (stampEl) stampEl.textContent = `Guardado às ${new Date().toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' })}`;
+    };
+
+    bindUrbanParamsFields(body, draft, { onCommit: commitCustom });
+
+    body.querySelectorAll('[data-dim]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [dw, dl] = btn.dataset.dim.split(',').map(Number);
+        document.getElementById('cb-w').value = dw;
+        document.getElementById('cb-l').value = dl;
+        commitCustom();
+      });
+    });
+
+    ['cb-w', 'cb-l', 'cb-rot'].forEach((id) => {
+      document.getElementById(id).addEventListener('input', commitCustom);
+    });
+
+    document.getElementById('btn-bldg-radius').addEventListener('click', () => {
+      showRadiusRings(cb.cx, cb.cy, cb.cz);
+    });
+
+    document.getElementById('btn-cb-delete').addEventListener('click', () => {
+      delete state.surveyData.customBuildings[cid];
+      state.ownShard.customBuildings[cid] = { _deleted: true, updatedAt: new Date().toISOString() };
+      state.selectedCustomId = null;
+      updateSelectionBox(null);
+      saveState();
+      markShardMutated();
+      rebuildCustomBuildings3D();
+      updateTopStats();
+      closeDrawer();
     });
   });
 }
@@ -1405,6 +1813,7 @@ function openUrbanPointDrawer(coords) {
           <option value="Uso Costumeiro / Pesca / Convívio">Uso costumeiro (redes, lavagem, convívio)</option>
           <option value="Infraestrutura / Água / Lixo / Energia">Infraestrutura (fontanário, lixo, postes EDM)</option>
           <option value="Risco Ambiental / Erosão / Duna">Risco ambiental (erosão, duna, alagamento)</option>
+          <option value="Área Molhada / Zona Alagadiça">Área molhada / zona alagadiça</option>
         </select>
       </div>
       <div class="field-line">
@@ -1700,17 +2109,21 @@ function openSurveysDrawer(activeProfile = 'residente') {
 function openMetricsDrawer() {
   openDrawer('metrics', 'Resumo', 'Indicadores em curso', () => {
     const body = document.getElementById('drawer-body');
-    const total = state.buildings.length;
+    const customList = Object.values(state.surveyData.customBuildings || {}).filter((c) => c && !c._deleted);
+    const total = state.buildings.length + customList.length;
     const entries = Object.entries(state.surveyData.buildings);
-    const mapped = entries.length;
-    const mappedA = entries.filter(([i]) => state.buildings[Number(i)]?.team === 'A').length;
-    const mappedB = entries.filter(([i]) => state.buildings[Number(i)]?.team === 'B').length;
-    const totalA = state.buildings.filter((b) => b.team === 'A').length;
+    const allRecs = [...entries.map(([, r]) => r), ...customList];
+    const mapped = allRecs.length;
+    const mappedA = entries.filter(([i]) => state.buildings[Number(i)]?.team === 'A').length
+      + customList.filter((c) => c.team === 'A').length;
+    const mappedB = entries.filter(([i]) => state.buildings[Number(i)]?.team === 'B').length
+      + customList.filter((c) => c.team === 'B').length;
+    const totalA = state.buildings.filter((b) => b.team === 'A').length + customList.filter((c) => c.team === 'A').length;
     const totalB = total - totalA;
 
     const countBy = (fn) => {
       const acc = {};
-      entries.forEach(([, rec]) => {
+      allRecs.forEach((rec) => {
         const k = fn(rec);
         if (k) acc[k] = (acc[k] || 0) + 1;
       });
@@ -1740,7 +2153,7 @@ function openMetricsDrawer() {
     body.innerHTML = `
       <div class="kpi-strip">
         <div><span class="kpi-label">Edifícios</span><span class="kpi-val num">${mapped} / ${total}</span></div>
-        <div><span class="kpi-label">Pontos urb.</span><span class="kpi-val num">${state.surveyData.urbanPoints.length}</span></div>
+        <div><span class="kpi-label">Adicionados</span><span class="kpi-val num">${customList.length}</span></div>
         <div><span class="kpi-label">Inquéritos</span><span class="kpi-val num">${state.surveyData.surveys.length}</span></div>
       </div>
 
@@ -1813,6 +2226,14 @@ function updateModeBanner(gpsNotice = null) {
     banner.innerHTML = `Pincel: <strong>${BRUSH_PRESETS[state.activeBrushKey].label}</strong> — toque num edifício.`;
   } else if (state.mode === 'urbanPoint') {
     banner.innerHTML = `<strong>+ Ponto:</strong> toque no terreno ou via 3D.`;
+  } else if (state.mode === 'addBuilding') {
+    const gpsBtn = state.lastGps?.inBounds
+      ? ` <button type="button" class="text-tab" id="btn-add-bldg-gps" style="margin-left:8px;">Usar GPS</button>`
+      : '';
+    banner.innerHTML = `<strong>+ Casa:</strong> toque no terreno 3D.${gpsBtn}`;
+    document.getElementById('btn-add-bldg-gps')?.addEventListener('click', () => {
+      if (state.lastGps?.inBounds) createCustomBuildingAt(state.lastGps.x, 8, state.lastGps.z);
+    });
   } else if (state.mode === 'radius') {
     banner.innerHTML = `<strong>Raio 200 m:</strong> toque num edifício ou terreno.`;
   }
@@ -1827,8 +2248,9 @@ function updateLegend() {
 }
 
 function updateTopStats() {
-  const cnt = Object.keys(state.surveyData.buildings).length;
-  document.getElementById('top-progress').textContent = `${cnt}/${state.buildings.length}`;
+  const baseCnt = Object.keys(state.surveyData.buildings).length;
+  const customCnt = Object.values(state.surveyData.customBuildings || {}).filter((c) => c && !c._deleted).length;
+  document.getElementById('top-progress').textContent = `${baseCnt + customCnt}/${state.buildings.length + customCnt}`;
 }
 
 function flyCameraTo(x, y, z, dist = 240) {
@@ -1923,6 +2345,64 @@ function exportGeoJson() {
       },
     };
   });
+
+  Object.values(state.surveyData.customBuildings || {}).forEach((cb) => {
+    if (!cb || cb._deleted) return;
+    const ring = getCustomBuildingRingLocal(cb).map(([lx, ly]) => {
+      const { lat, lon } = threeToWgs84(lx, -ly);
+      return [lon, lat];
+    });
+    if (ring.length) ring.push(ring[0]);
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'Polygon', coordinates: [ring] },
+      properties: {
+        id: cb.label,
+        daeName: 'Adicionado em campo',
+        equipName: null,
+        sector: 'Campo',
+        team: cb.team || 'A',
+        mapeado: true,
+        footprintM2: cb.footprintM2,
+        parcelId: null,
+        parcelAreaM2: null,
+        cos: null,
+        cas: null,
+        distCoastM: cb.distCoastM ?? null,
+        in100mZone: Boolean(cb.in100mZone),
+        uso: cb.uso || null,
+        pisos: cb.pisos || 1,
+        paredes: cb.paredes || null,
+        cobertura: cb.cobertura || null,
+        estado: cb.estado || null,
+        implantacao: cb.implantacao || null,
+        afastamento: cb.afastamento || null,
+        vedacao: cb.vedacao || null,
+        permeabilidade: cb.permeabilidade || null,
+        exclusao: (cb.exclusao || []).join('; '),
+        titularidade: cb.titularidade || null,
+        infra: (cb.infra || []).join('; '),
+        albergo: cb.albergo || null,
+        notas: cb.notas || null,
+      },
+    });
+  });
+
+  (state.wetlands || []).forEach((wl) => {
+    const poly = wl.polygonXZ || [];
+    if (poly.length < 3) return;
+    const ring = poly.map(([px, pz]) => {
+      const { lat, lon } = threeToWgs84(px, pz);
+      return [lon, lat];
+    });
+    ring.push(ring[0]);
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'Polygon', coordinates: [ring] },
+      properties: { id: wl.id, name: wl.name, kind: wl.kind, waterLevelY: wl.waterLevelY },
+    });
+  });
+
   downloadBlob('levantamento_macaneta.geojson', JSON.stringify({ type: 'FeatureCollection', features }), 'application/geo+json');
 }
 
@@ -1954,6 +2434,17 @@ function exportBuildingsCsv() {
       rec.vedacao || '', rec.permeabilidade || '', (rec.exclusao || []).join('; '),
       rec.titularidade || '', (rec.infra || []).join('; '), rec.albergo || '', rec.notas || '',
     ];
+  });
+  Object.values(state.surveyData.customBuildings || {}).forEach((cb) => {
+    if (!cb || cb._deleted) return;
+    rows.push([
+      cb.label, 'Adicionado em campo', '', 'Campo', cb.team || 'A', 'Sim',
+      cb.footprintM2, '', '', '', '', cb.distCoastM ?? '',
+      cb.in100mZone ? 'Sim' : 'Não', cb.lat, cb.lon, cb.uso || '', cb.pisos || 1, cb.paredes || '',
+      cb.cobertura || '', cb.estado || '', cb.implantacao || '', cb.afastamento || '',
+      cb.vedacao || '', cb.permeabilidade || '', (cb.exclusao || []).join('; '),
+      cb.titularidade || '', (cb.infra || []).join('; '), cb.albergo || '', cb.notas || '',
+    ]);
   });
   downloadBlob('edificios_urbanismo_macaneta.csv', toCsv(headers, rows), 'text/csv;charset=utf-8');
 }
@@ -1996,6 +2487,15 @@ function mergeOtherTeamJson(file) {
         }
       });
 
+      Object.entries(incoming.customBuildings || {}).forEach(([cid, inc]) => {
+        const cur = state.surveyData.customBuildings[cid];
+        if (!cur || (inc.updatedAt || '') > (cur.updatedAt || '')) {
+          state.surveyData.customBuildings[cid] = inc;
+          state.ownShard.customBuildings[cid] = inc;
+          if (!cur && !inc._deleted) addedB++;
+        }
+      });
+
       const seenP = new Set(state.surveyData.urbanPoints.map((p) => p.id));
       (incoming.urbanPoints || []).forEach((p) => {
         if (!seenP.has(p.id)) {
@@ -2023,6 +2523,7 @@ function mergeOtherTeamJson(file) {
       });
 
       applySavedBuildingHeights();
+      rebuildCustomBuildings3D();
       rebuildUrbanPinsAndSurveyMarkers();
       recolorAllBuildings();
       saveState();
@@ -2053,8 +2554,25 @@ canvas.addEventListener('pointermove', (e) => {
   pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   pointerNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointerNDC, camera);
-  const hits = raycaster.intersectObject(buildingsMesh, false);
   const tip = document.getElementById('hover-tip');
+
+  const cHits = layers.customBuildings.children.length
+    ? raycaster.intersectObjects(layers.customBuildings.children, false)
+    : [];
+  if (cHits.length) {
+    const cid = cHits[0].object.userData.customId;
+    const cb = state.surveyData.customBuildings[cid];
+    if (cb && !cb._deleted) {
+      tip.hidden = false;
+      tip.style.left = `${e.clientX - rect.left + 12}px`;
+      tip.style.top = `${e.clientY - rect.top - 10}px`;
+      tip.textContent = `${cb.label} · Adicionada · ${cb.footprintM2}m²${cb.uso ? ` · ${cb.uso}` : ''}`;
+      canvas.style.cursor = 'pointer';
+      return;
+    }
+  }
+
+  const hits = raycaster.intersectObject(buildingsMesh, false);
   if (hits.length) {
     const bIdx = triToBldg[hits[0].faceIndex];
     const b = state.buildings[bIdx];
@@ -2066,7 +2584,7 @@ canvas.addEventListener('pointermove', (e) => {
     canvas.style.cursor = 'pointer';
   } else {
     tip.hidden = true;
-    canvas.style.cursor = state.mode === 'urbanPoint' || state.mode === 'radius' ? 'crosshair' : 'grab';
+    canvas.style.cursor = state.mode === 'urbanPoint' || state.mode === 'radius' || state.mode === 'addBuilding' ? 'crosshair' : 'grab';
   }
 });
 
@@ -2092,8 +2610,18 @@ canvas.addEventListener('pointerup', (e) => {
     return;
   }
 
+  if (state.mode === 'addBuilding') {
+    const targets = [terrainMesh, ...layers.roads.children].filter(Boolean);
+    const hits = raycaster.intersectObjects(targets, false);
+    if (hits.length) {
+      const p = hits[0].point;
+      createCustomBuildingAt(p.x, p.y, p.z);
+    }
+    return;
+  }
+
   if (state.mode === 'radius') {
-    const targets = [buildingsMesh, terrainMesh].filter(Boolean);
+    const targets = [...layers.customBuildings.children, buildingsMesh, terrainMesh].filter(Boolean);
     const hits = raycaster.intersectObjects(targets, false);
     if (hits.length) {
       const p = hits[0].point;
@@ -2102,7 +2630,24 @@ canvas.addEventListener('pointerup', (e) => {
     return;
   }
 
+  const cHits = layers.customBuildings.children.length
+    ? raycaster.intersectObjects(layers.customBuildings.children, false)
+    : [];
   const bHits = raycaster.intersectObject(buildingsMesh, false);
+
+  if (cHits.length && (!bHits.length || cHits[0].distance <= bHits[0].distance)) {
+    const cid = cHits[0].object.userData.customId;
+    if (state.mode === 'brush') {
+      const preset = BRUSH_PRESETS[state.activeBrushKey];
+      saveCustomBuildingPatch(cid, preset.patch);
+      selectCustomBuilding(cid, false);
+      openBrushDrawer();
+    } else {
+      selectCustomBuilding(cid, true);
+    }
+    return;
+  }
+
   if (bHits.length) {
     const bIdx = triToBldg[bHits[0].faceIndex];
     if (state.mode === 'brush') {
@@ -2165,12 +2710,13 @@ function bindUI() {
 
   // Atalhos de teclado
   window.addEventListener('keydown', (e) => {
-    if (e.target.matches('input, textarea, select')) return;
+    if (e.target instanceof Element && e.target.matches('input, textarea, select')) return;
     if (e.key === 'Escape') closeDrawer();
     if (e.key === '1') setMode('inspect');
     if (e.key === '2') setMode('brush');
     if (e.key === '3') setMode('urbanPoint');
     if (e.key === '4') setMode('radius');
+    if (e.key === '5') setMode('addBuilding');
   });
 
   // Câmara presets
@@ -2459,6 +3005,10 @@ function updateLabels() {
     const a = labelAnchors[i];
     if (a.kind === 'stopA' && !layers.routeA.visible) { a.el.style.display = 'none'; continue; }
     if (a.kind === 'stopB' && !layers.routeB.visible) { a.el.style.display = 'none'; continue; }
+    if (a.kind === 'wetland') {
+      const cb = document.querySelector('[data-layer="wetlands"]');
+      if ((cb && !cb.checked) || camDist > 1800) { a.el.style.display = 'none'; continue; }
+    }
     if (a.kind === 'equip') {
       const cb = document.querySelector('[data-layer="landmarks"]');
       if ((cb && !cb.checked) || camDist > 820) { a.el.style.display = 'none'; continue; }

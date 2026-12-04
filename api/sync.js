@@ -36,6 +36,7 @@ function normalizeStopEntry(val) {
 
 function mergeShards(rows) {
   const buildings = {};
+  const customBuildings = {};
   const pointsMap = new Map();
   const surveysMap = new Map();
   const doneStops = {};
@@ -52,6 +53,18 @@ function mergeShards(rows) {
         const prevTs = String(prev?.updatedAt || '');
         if (!prev || ts >= prevTs) {
           buildings[k] = rec;
+        }
+      }
+    }
+
+    if (s.customBuildings && typeof s.customBuildings === 'object') {
+      for (const [cid, rec] of Object.entries(s.customBuildings)) {
+        if (!rec || typeof rec !== 'object') continue;
+        const prev = customBuildings[cid];
+        const ts = String(rec.updatedAt || '');
+        const prevTs = String(prev?.updatedAt || '');
+        if (!prev || ts >= prevTs) {
+          customBuildings[cid] = rec;
         }
       }
     }
@@ -92,7 +105,7 @@ function mergeShards(rows) {
 
   return {
     shardCount: rows.length,
-    data: { buildings, urbanPoints, surveys, doneStops },
+    data: { buildings, customBuildings, urbanPoints, surveys, doneStops },
   };
 }
 
@@ -169,6 +182,7 @@ export async function POST(request) {
       client_id: clientId,
       shard: {
         buildings: shard.buildings && typeof shard.buildings === 'object' ? shard.buildings : {},
+        customBuildings: shard.customBuildings && typeof shard.customBuildings === 'object' ? shard.customBuildings : {},
         urbanPoints: Array.isArray(shard.urbanPoints) ? shard.urbanPoints : [],
         surveys: Array.isArray(shard.surveys) ? shard.surveys : [],
         doneStops: shard.doneStops && typeof shard.doneStops === 'object' ? shard.doneStops : {},

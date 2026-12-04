@@ -1,4 +1,4 @@
-const CACHE_NAME = 'macaneta-3d-v6';
+const CACHE_NAME = 'macaneta-3d-v7';
 const ASSETS = [
   './',
   './index.html',
@@ -14,6 +14,7 @@ const ASSETS = [
   './data/buildings_mesh.bin',
   './data/routes.json',
   './data/landmarks.json',
+  './data/wetlands.json',
 ];
 
 self.addEventListener('install', (event) => {
