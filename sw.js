@@ -1,4 +1,4 @@
-const CACHE_NAME = 'macaneta-3d-v5';
+const CACHE_NAME = 'macaneta-3d-v6';
 const ASSETS = [
   './',
   './index.html',

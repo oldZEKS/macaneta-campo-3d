@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 const STORAGE_KEY = 'macaneta_3d_campo_v1';
 const CLIENT_ID_KEY = 'macaneta_client_id_v1';
 const SYNC_SHARD_KEY = 'macaneta_own_shard_v1';
+const SYNC_MIGRATION_KEY = 'macaneta_supa_migrated_v1';
 
 // ---------------------------------------------------------------------------
 // Estado global da aplicação
@@ -328,13 +329,30 @@ function loadSavedState() {
         || state.surveyData.urbanPoints.length > 0
         || state.surveyData.surveys.length > 0
         || Object.keys(state.surveyData.doneStops).length > 0;
-      if (hasLegacy) {
-        state.ownShard = {
-          buildings: { ...state.surveyData.buildings },
-          urbanPoints: [...state.surveyData.urbanPoints],
-          surveys: [...state.surveyData.surveys],
-          doneStops: { ...state.surveyData.doneStops },
-        };
+    }
+
+    // Re-marcar dados locais para envio único na migração para Supabase Postgres
+    if (!localStorage.getItem(SYNC_MIGRATION_KEY)) {
+      for (const [k, rec] of Object.entries(state.surveyData.buildings)) {
+        const own = state.ownShard.buildings[k];
+        if (!own || String(rec?.updatedAt || '') > String(own?.updatedAt || '')) {
+          state.ownShard.buildings[k] = rec;
+        }
+      }
+      const seenP = new Set(state.ownShard.urbanPoints.map((p) => p.id));
+      state.surveyData.urbanPoints.forEach((p) => { if (p?.id && !seenP.has(p.id)) state.ownShard.urbanPoints.push(p); });
+      const seenS = new Set(state.ownShard.surveys.map((s) => s.id));
+      state.surveyData.surveys.forEach((s) => { if (s?.id && !seenS.has(s.id)) state.ownShard.surveys.push(s); });
+      for (const [k, v] of Object.entries(state.surveyData.doneStops)) {
+        const norm = normalizeStopEntry(v);
+        const own = state.ownShard.doneStops[k] ? normalizeStopEntry(state.ownShard.doneStops[k]) : null;
+        if (!own || norm.updatedAt > own.updatedAt) state.ownShard.doneStops[k] = norm;
+      }
+      const hasShardData = Object.keys(state.ownShard.buildings).length > 0
+        || state.ownShard.urbanPoints.length > 0
+        || state.ownShard.surveys.length > 0
+        || Object.keys(state.ownShard.doneStops).length > 0;
+      if (hasShardData) {
         state.syncDirty = true;
         saveOwnShard();
       }
@@ -533,6 +551,9 @@ async function syncNow({ pushIfDirty = true } = {}) {
     if (shouldPush && state.syncVersion === pushedVersion) {
       state.syncDirty = false;
       saveOwnShard();
+      localStorage.setItem(SYNC_MIGRATION_KEY, '1');
+    } else if (!state.syncDirty) {
+      localStorage.setItem(SYNC_MIGRATION_KEY, '1');
     }
 
     state.lastSyncAt = payload.serverTime || new Date().toISOString();
@@ -2403,7 +2424,7 @@ function bindUI() {
     if (document.visibilityState === 'visible' && navigator.onLine) {
       syncNow({ pushIfDirty: true });
     }
-  }, 12000);
+  }, 45000);
 
   document.getElementById('btn-exp-json').addEventListener('click', exportBackupJson);
   document.getElementById('btn-exp-geojson').addEventListener('click', exportGeoJson);

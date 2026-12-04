@@ -1,10 +1,25 @@
-import { list, get, put, del } from '@vercel/blob';
 import { metric } from '@vercel/functions';
 
-const SHARD_PREFIX = 'shards/';
 const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{4,40}$/;
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const JSON_HEADERS = { 'Cache-Control': 'no-store' };
+
+function getSupabaseConfig() {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_PUBLISHABLE_KEY;
+  const secret = process.env.SYNC_API_SECRET;
+  if (!url || !key || !secret) {
+    throw new Error('Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, or SYNC_API_SECRET');
+  }
+  return {
+    restUrl: `${url.replace(/\/$/, '')}/rest/v1/field_shards`,
+    headers: {
+      apikey: key,
+      'x-sync-secret': secret,
+      'Content-Type': 'application/json',
+    },
+  };
+}
 
 function normalizeStopEntry(val) {
   if (val && typeof val === 'object' && 'done' in val) {
@@ -19,14 +34,14 @@ function normalizeStopEntry(val) {
   };
 }
 
-function mergeShards(shards) {
+function mergeShards(rows) {
   const buildings = {};
   const pointsMap = new Map();
   const surveysMap = new Map();
   const doneStops = {};
 
-  for (const wrapper of shards) {
-    const s = wrapper?.shard || wrapper;
+  for (const row of rows) {
+    const s = row?.shard || row;
     if (!s || typeof s !== 'object') continue;
 
     if (s.buildings && typeof s.buildings === 'object') {
@@ -76,32 +91,23 @@ function mergeShards(shards) {
   );
 
   return {
-    shardCount: shards.length,
+    shardCount: rows.length,
     data: { buildings, urbanPoints, surveys, doneStops },
   };
 }
 
 async function loadAndMergeAllShards() {
-  const listed = await list({ prefix: SHARD_PREFIX, limit: 200 });
-  const blobs = (listed?.blobs || []).filter((b) => b.pathname.endsWith('.json'));
-  if (!blobs.length) {
-    return mergeShards([]);
+  const { restUrl, headers } = getSupabaseConfig();
+  const res = await fetch(`${restUrl}?select=client_id,shard,updated_at&order=updated_at.asc`, {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Supabase read HTTP ${res.status}`);
   }
-
-  const results = await Promise.all(
-    blobs.map(async (blob) => {
-      try {
-        const res = await get(blob.pathname, { access: 'private', useCache: false });
-        if (!res || res.statusCode !== 200 || !res.stream) return null;
-        return await new Response(res.stream).json();
-      } catch (err) {
-        console.error(`Failed reading blob ${blob.pathname}:`, err);
-        return null;
-      }
-    })
-  );
-
-  return mergeShards(results.filter(Boolean));
+  const rows = await res.json();
+  return mergeShards(Array.isArray(rows) ? rows : []);
 }
 
 export async function GET() {
@@ -158,23 +164,29 @@ export async function POST(request) {
       );
     }
 
-    const envelope = {
-      clientId,
-      savedAt: new Date().toISOString(),
+    const { restUrl, headers } = getSupabaseConfig();
+    const record = {
+      client_id: clientId,
       shard: {
         buildings: shard.buildings && typeof shard.buildings === 'object' ? shard.buildings : {},
         urbanPoints: Array.isArray(shard.urbanPoints) ? shard.urbanPoints : [],
         surveys: Array.isArray(shard.surveys) ? shard.surveys : [],
         doneStops: shard.doneStops && typeof shard.doneStops === 'object' ? shard.doneStops : {},
       },
+      updated_at: new Date().toISOString(),
     };
 
-    await put(`${SHARD_PREFIX}${clientId}.json`, JSON.stringify(envelope), {
-      access: 'private',
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: 'application/json',
+    const writeRes = await fetch(`${restUrl}?on_conflict=client_id`, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify(record),
     });
+    if (!writeRes.ok) {
+      throw new Error(`Supabase write HTTP ${writeRes.status}`);
+    }
 
     const merged = await loadAndMergeAllShards();
     metric('field_sync.requests', 1, { method: 'POST', outcome: 'success' });
@@ -206,7 +218,16 @@ export async function DELETE(request) {
         { status: 400, headers: JSON_HEADERS }
       );
     }
-    await del(`${SHARD_PREFIX}${clientId}.json`);
+
+    const { restUrl, headers } = getSupabaseConfig();
+    const delRes = await fetch(`${restUrl}?client_id=eq.${encodeURIComponent(clientId)}`, {
+      method: 'DELETE',
+      headers,
+    });
+    if (!delRes.ok) {
+      throw new Error(`Supabase delete HTTP ${delRes.status}`);
+    }
+
     const merged = await loadAndMergeAllShards();
     metric('field_sync.requests', 1, { method: 'DELETE', outcome: 'success' });
     return Response.json(
